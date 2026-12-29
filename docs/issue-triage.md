@@ -16,7 +16,46 @@ Snapshot: 122 open issues on Orange-Cyberdefense/GOAD, checked against `upstream
 
 No lab was built for this triage. `./goad.sh -t check -l GOAD-Light -p virtualbox` passes on clean `upstream/main`.
 
-## Solvable here: proposed branches
+## Status after the second pass
+
+The fork's `main` matches upstream `74af01e` plus six upstream PRs: 513 (#510), 514 (#493), 533 (#534), 459 (#352), 535 (#444) and 518 (no issue).
+
+Not merged:
+
+- Upstream PR 531 (#521) removes the WinRM memory fix added by upstream PR 524.
+- Upstream PR 473 (#472) pins AWS image IDs again, and they expire.
+
+Pull requests on the fork:
+
+| Issue | Fork PR | State |
+|---|---|---|
+| #510 | 1 | ready for review |
+| #496 | 2 | ready for review |
+| #495 | 3 | ready for review |
+| #379 | 4 | ready for review |
+| #534 | 5 | ready for review |
+| #355 | 6 | ready for review |
+| #479 | 7 | ready for review |
+| #472 | 9 | draft, needs a real deployment |
+| #404 | 10 | draft, needs a real deployment |
+| #494 | 11 | draft, needs a real deployment |
+| #218 | 12 | draft, needs a real deployment |
+| #466 | 13 | draft, needs a real deployment |
+| #334 | 14 | draft, needs a real deployment |
+| #63 | 15 | draft, needs a real deployment |
+| #433 | 16 | ready for review |
+| #392 | 17 | ready for review |
+| #13 | 18 | ready for review |
+| #446 | 19 | ready for review |
+| none (AWS extensions rejected by Terraform) | 8 | ready for review |
+
+Fixed by the merged upstream PRs alone: #493, #352 and #444 (not tested on VMware).
+
+The `needs-info` issues were not changed by this pass.
+
+The pinned ansible-core 2.18 officially supports Python 3.11 to 3.13. Ansible 2.21 rejects the text conditions GOAD uses, such as `two_adapters`, so moving to it needs separate work and a lab run.
+
+## Solvable here: original plan
 
 ### A. Install blockers and Python environment
 
@@ -38,7 +77,7 @@ No lab was built for this triage. `./goad.sh -t check -l GOAD-Light -p virtualbo
 | #352 | Wazuh extension fails on the provisioning VM: `sshpass` missing | code | `scripts/setup_local_jumpbox.sh` | Install `sshpass`, as the AWS, Azure and Proxmox scripts do. | #459 |
 | #494 | LAPS: `Invalid type PSObject, mayContain` | unverified | `ansible/roles/laps/dc/library/win_ad_object.ps1` | Cast each entry to string in the module. Also covers #449, where a user confirms this fix. | none |
 | #218 | `DnsServer` module missing on DC02 | unverified | `ansible/roles/child_domain/tasks/main.yml` | Ensure the DNS feature is installed, as `domain_controller` does, and fail when the promotion fails. Today a failed promotion can go unnoticed until SRV02 fails to join. Also covers the `dnscmd` failure in #362. | none |
-| #479 | VirtualBox: `Could not rename the directory` when grouping VMs | unverified | `template/provider/virtualbox/Vagrantfile`, `goad/instance.py` | All instances share the `/GOAD` group, so a leftover folder blocks the next build. Use one group per instance. | none |
+| #479 | VirtualBox: `Could not rename the directory` when grouping VMs | reproduced | `template/provider/virtualbox/Vagrantfile`, `goad/instance.py` | All instances share the `/GOAD` group, so a leftover folder blocks the next build. Use one group per instance. | none |
 | #444 | VMware on Windows: hangs at `fix_ip.ps1` | unverified | `vagrant/fix_ip.ps1` | Apply the IP change outside the WinRM session it interrupts. Needs a VMware tester. | #535 |
 | #466 | SCCM: cannot convert `logonFlags` | unverified | `ansible/roles/sccm/config/boundary/tasks/main.yml` | Drop the empty `logon_flags=`. The pinned ansible-core 2.18.0 appears to accept it, so this probably affects other versions. | none |
 | #334 | SCCM on AWS/Azure: WSUS login failed for `goadmin` | unverified | `ad/SCCM/data/config.json` | Add `SCCMLAB\goadmin` to the SQL sysadmins. | none |
@@ -190,7 +229,7 @@ No lab was built for this triage. `./goad.sh -t check -l GOAD-Light -p virtualbo
 ## Found during triage, no issue filed
 
 - `box[:forwarded_port] do` in the Vagrant templates is missing `.each`, so explicit port forwards are never applied (reproduced in Ruby). Adding `.each` alone would give every Linux VM host port 2210, so it also needs `auto_correct`. Upstream PR #488 covers part of this.
-- `check_vagrant_plugin` returns `None` for a missing optional plugin, so the VirtualBox check counts as failed. Nothing uses that result today. Upstream PR #518.
+- `check_vagrant_plugin` returns `None` for a missing optional plugin, so the VirtualBox check counts as failed. Nothing uses that result today. Fixed by upstream PR 518, now merged in the fork.
 - `-d proxmox` has no effect: `goad/config.py` sets `proxmox_enabled_enabled`.
 
 ## Local VirtualBox edits
