@@ -33,6 +33,11 @@ On Ludus the templates `win2022-server-x64-template`, `debian-12-x64-server-temp
 
 ## Install
 
+`sshpass` is needed on the machine that runs ansible, to connect to LOBBY (already installed on the provisioning vm) :
+```bash
+sudo apt install sshpass
+```
+
 ```bash
 ./goad.sh -t install -l HOAD -p <provider>
 # or the light version
