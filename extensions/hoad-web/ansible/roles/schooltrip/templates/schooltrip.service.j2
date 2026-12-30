@@ -1,0 +1,19 @@
+[Unit]
+Description=School Trip Visits portal (The Mint)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=schooltrip
+Group=schooltrip
+WorkingDirectory={{ web.app_dir }}/app
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+Environment=PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/node/bin/node {{ web.app_dir }}/app/node_modules/next/dist/bin/next start -H 127.0.0.1 -p {{ web.port }}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

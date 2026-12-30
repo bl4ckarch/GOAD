@@ -1,0 +1,25 @@
+[default]
+; Note: ansible_host *MUST* be an IPv4 address or setting things like DNS
+; servers will break.
+; ------------------------------------------------
+; mint.local
+; ------------------------------------------------
+dc01 ansible_host={{ip_range}}.10 dns_domain=dc01 dict_key=dc01 ansible_user=administrator@mint.local ansible_password=r0b1YS-sDenAm_u8eROl
+srv01 ansible_host={{ip_range}}.21 dns_domain=dc01 dict_key=srv01 ansible_user=administrator@mint.local ansible_password=r0b1YS-sDenAm_u8eROl
+; ------------------------------------------------
+; bank.local
+; ------------------------------------------------
+dc02 ansible_host={{ip_range}}.11 dns_domain=dc02 dict_key=dc02 ansible_user=administrator@bank.local ansible_password=sWzg3Y-EAF1mP_JwjY5F
+
+[all:vars]
+; domain_name : folder inside ad/
+domain_name=HOAD
+
+; winrm connection (windows)
+ansible_winrm_transport=ntlm
+ansible_user=notused
+ansible_password=notused
+ansible_connection=winrm
+ansible_winrm_server_cert_validation=ignore
+ansible_winrm_operation_timeout_sec=400
+ansible_winrm_read_timeout_sec=500

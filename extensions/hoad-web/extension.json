@@ -1,0 +1,10 @@
+{
+    "name": "hoad-web",
+    "description": "HOAD webs: School Trip Visits portal on LOBBY and Mint Git on CONTROLROOM",
+    "machines": [],
+    "compatibility": [
+        "HOAD",
+        "HOAD-Light"
+    ],
+    "impact": "Installs Node.js, nginx and the School Trip Visits portal on lx01 (LOBBY), and Git for Windows and Gitea on srv01 (CONTROLROOM). No new virtual machine. Since HOAD 2026.12.3 the webs install with the lab: use it only on instances made with an older HOAD."
+}

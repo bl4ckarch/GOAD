@@ -1,0 +1,2 @@
+; hoad-web adds no machine: it installs on lx01 (LOBBY) and srv01 (CONTROLROOM) of the HOAD lab
+[extensions]

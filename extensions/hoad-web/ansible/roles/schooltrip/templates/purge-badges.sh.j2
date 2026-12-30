@@ -1,0 +1,6 @@
+#!/bin/bash
+# School Trip Visits - purge visitor badges older than one day
+# Run by cron (see /etc/cron.d/schooltrip-purge)
+BADGES={{ web.app_dir }}/badges
+find "$BADGES" -type f -name '*.png' -mtime +1 -delete
+find "$BADGES" -type f -name '*.pdf' -mtime +1 -delete

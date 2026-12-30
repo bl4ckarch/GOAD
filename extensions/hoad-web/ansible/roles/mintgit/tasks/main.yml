@@ -1,0 +1,202 @@
+---
+# Mint Git: Gitea on CONTROLROOM (Windows Server 2022)
+# Runs as a Windows service with the domain account svc_git. Open registration (Gitea default).
+
+- name: Gitea paths
+  set_fact:
+    gitea_dir: "{{ git.install_dir }}"
+    gitea_exe: "{{ git.install_dir }}\\gitea.exe"
+    gitea_ini: "{{ git.install_dir }}\\custom\\conf\\app.ini"
+    gitea_account: "{{ netbios }}\\{{ git.service_account }}"
+    gitea_api: "http://localhost:{{ git.http_port }}/api/v1"
+
+- name: Create the folders
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - 'C:\setup'
+    - "{{ gitea_dir }}"
+    - "{{ gitea_dir }}\\custom\\conf"
+    - "{{ gitea_dir }}\\data"
+    - "{{ gitea_dir }}\\log"
+
+# --- Git for Windows (Gitea needs git 2.32 or newer) --------------------------
+
+- name: Download Git for Windows
+  ansible.windows.win_get_url:
+    url: "{{ git.git_url }}"
+    dest: "C:\\setup\\{{ git.git_installer }}"
+    checksum: "{{ git.git_sha256 }}"
+    checksum_algorithm: sha256
+
+- name: Install Git for Windows
+  ansible.windows.win_package:
+    path: "C:\\setup\\{{ git.git_installer }}"
+    arguments: /VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS
+    creates_path: 'C:\Program Files\Git\cmd\git.exe'
+    state: present
+
+# --- Gitea --------------------------------------------------------------------
+
+- name: Download Gitea {{ git.gitea_version }}
+  ansible.windows.win_get_url:
+    url: "https://dl.gitea.com/gitea/{{ git.gitea_version }}/gitea-{{ git.gitea_version }}-windows-4.0-amd64.exe"
+    dest: "{{ gitea_exe }}"
+    checksum: "{{ git.gitea_sha256 }}"
+    checksum_algorithm: sha256
+
+- name: Gitea configuration (written once, Gitea adds its own secrets)
+  ansible.windows.win_template:
+    src: app.ini.j2
+    dest: "{{ gitea_ini }}"
+    force: no
+
+- name: svc_git can modify the Gitea folder
+  ansible.windows.win_acl:
+    path: "{{ gitea_dir }}"
+    user: "{{ gitea_account }}"
+    rights: Modify
+    type: allow
+    state: present
+    inherit: ContainerInherit, ObjectInherit
+    propagation: None
+
+- name: svc_git can log on as a service
+  ansible.windows.win_user_right:
+    name: SeServiceLogonRight
+    users:
+      - "{{ gitea_account }}"
+    action: add
+
+- name: Initialise the Gitea database
+  ansible.windows.win_command: '"{{ gitea_exe }}" --work-path "{{ gitea_dir }}" --config "{{ gitea_ini }}" migrate'
+  args:
+    creates: "{{ gitea_dir }}\\data\\gitea.db"
+
+- name: List the Gitea administrators
+  ansible.windows.win_command: '"{{ gitea_exe }}" --work-path "{{ gitea_dir }}" --config "{{ gitea_ini }}" admin user list --admin'
+  register: gitea_admins
+  changed_when: false
+
+- name: Create the Gitea administrator
+  ansible.windows.win_command: >-
+    "{{ gitea_exe }}" --work-path "{{ gitea_dir }}" --config "{{ gitea_ini }}"
+    admin user create --admin --username {{ git.admin_user }} --password {{ git.admin_password }}
+    --email {{ git.admin_email }} --must-change-password=false
+  when: git.admin_user not in gitea_admins.stdout
+
+- name: Gitea service, running as svc_git
+  ansible.windows.win_service:
+    name: gitea
+    display_name: Mint Git
+    description: "Mint Git (Gitea {{ git.gitea_version }}): banknote designs and print room scripts"
+    path: '"{{ gitea_exe }}" web --config "{{ gitea_ini }}"'
+    start_mode: auto
+    username: "{{ gitea_account }}"
+    password: "{{ svc_git_password }}"
+    state: started
+
+- name: Open the Gitea port
+  community.windows.win_firewall_rule:
+    name: Mint Git
+    localport: "{{ git.http_port }}"
+    action: allow
+    direction: in
+    protocol: tcp
+    state: present
+    enabled: yes
+
+- name: Wait for Gitea
+  ansible.windows.win_wait_for:
+    port: "{{ git.http_port }}"
+    timeout: 180
+
+# --- Content ------------------------------------------------------------------
+
+- name: Create the print room organisation (visible to signed-in users)
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/orgs"
+    method: POST
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    content_type: application/json
+    body: "{{ {'username': git.organisation, 'full_name': 'Print Room', 'description': 'The Mint - print room and banknote production', 'visibility': 'limited'} | to_json }}"
+    status_code: [201, 409, 422]
+  register: org_result
+  changed_when: org_result.status_code == 201
+
+- name: Create the repositories
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/orgs/{{ git.organisation }}/repos"
+    method: POST
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    content_type: application/json
+    body: "{{ {'name': item.name, 'description': item.description, 'private': false, 'auto_init': true, 'readme': 'Default', 'default_branch': 'main'} | to_json }}"
+    status_code: [201, 409]
+  register: repo_result
+  changed_when: repo_result.status_code == 201
+  loop:
+    - { name: 'banknote-designs', description: 'Banknote designs and print specifications' }
+    - { name: 'printroom-scripts', description: 'Print room automation scripts' }
+
+- name: Add the repository files
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/repos/{{ git.organisation }}/{{ item.repo }}/contents/{{ item.path }}"
+    method: POST
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    content_type: application/json
+    body: "{{ {'content': lookup('file', 'seed/' + item.repo + '/' + item.path) | b64encode, 'message': item.message, 'branch': 'main', 'author': {'name': item.author, 'email': item.author + '@mint.local'}} | to_json }}"
+    status_code: [201, 422]
+  register: file_result
+  changed_when: file_result.status_code == 201
+  loop:
+    - { repo: 'banknote-designs', path: 'specs/series-2017/50-note.md', message: 'Add 50 note print specification', author: 'arturo.roman' }
+    - { repo: 'banknote-designs', path: 'specs/paper-and-ink.md', message: 'Add paper and ink requirements', author: 'arturo.roman' }
+    - { repo: 'printroom-scripts', path: 'jobs/print-run.ps1', message: 'Add print run launcher', author: 'it.support' }
+    - { repo: 'printroom-scripts', path: 'jobs/queue-status.ps1', message: 'Add print queue status check', author: 'it.support' }
+
+- name: Look for the drive mapping script
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/repos/{{ git.organisation }}/printroom-scripts/contents/deploy/map-drives.ps1"
+    method: GET
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    return_content: yes
+    status_code: [200, 404]
+  register: mapdrives
+
+- name: First version of the drive mapping script
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/repos/{{ git.organisation }}/printroom-scripts/contents/deploy/map-drives.ps1"
+    method: POST
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    content_type: application/json
+    body: "{{ {'content': lookup('template', 'map-drives-v1.ps1.j2') | b64encode, 'message': 'Add drive mapping for the operator consoles', 'branch': 'main', 'author': {'name': 'it.support', 'email': 'it.support@mint.local'}} | to_json }}"
+    return_content: yes
+    status_code: [201]
+  register: mapdrives_v1
+  when: mapdrives.status_code == 404
+
+# Also when an earlier run stopped between the two versions: the first one is still the current one
+- name: Second version of the drive mapping script
+  ansible.windows.win_uri:
+    url: "{{ gitea_api }}/repos/{{ git.organisation }}/printroom-scripts/contents/deploy/map-drives.ps1"
+    method: PUT
+    url_username: "{{ git.admin_user }}"
+    url_password: "{{ git.admin_password }}"
+    force_basic_auth: yes
+    content_type: application/json
+    body: "{{ {'content': lookup('file', 'seed/printroom-scripts/deploy/map-drives.ps1') | b64encode, 'sha': (mapdrives_v1.json.content.sha if mapdrives.status_code == 404 else mapdrives.json.sha), 'message': 'Ask for the credentials instead of storing them', 'branch': 'main', 'author': {'name': 'it.support', 'email': 'it.support@mint.local'}} | to_json }}"
+    status_code: [200]
+  vars:
+    first_version: "{{ lookup('template', 'map-drives-v1.ps1.j2') | b64encode }}"
+  when: mapdrives.status_code == 404 or (mapdrives.json.content | replace('\n', '')) == first_version

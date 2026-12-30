@@ -1,0 +1,9 @@
+[
+  { "id": "V-2201", "dayOffset": 0, "school": "Ashford Hill Academy", "country": "UK", "year": "Year 12", "students": 24, "guide": "ariadna.cascales", "status": "In progress", "contact": "Alison Parker", "notes": "Temporary visitor account issued (SchoolTrip group)" },
+  { "id": "V-2202", "dayOffset": 0, "school": "St Brendan's Grammar", "country": "IE", "year": "Year 10", "students": 31, "guide": "monica.gaztambide", "status": "Completed", "contact": "Mr. D. Keane", "notes": "Printing hall tour finished 11:30" },
+  { "id": "V-2203", "dayOffset": 1, "school": "Northfield Comprehensive", "country": "UK", "year": "Year 9", "students": 28, "guide": "monica.gaztambide", "status": "Confirmed", "contact": "Ms. H. Whitlock", "notes": "Two pupils with wheelchair access needs" },
+  { "id": "V-2204", "dayOffset": 2, "school": "Riverside Sixth Form College", "country": "UK", "year": "Year 13", "students": 19, "guide": "ariadna.cascales", "status": "Confirmed", "contact": "Dr. P. Anand", "notes": "Economics module, extra Q&A session" },
+  { "id": "V-2205", "dayOffset": 4, "school": "Lakeside International School", "country": "NL", "year": "Grade 11", "students": 35, "guide": "monica.gaztambide", "status": "Pending", "contact": "Ms. E. de Vries", "notes": "Waiting for signed consent forms" },
+  { "id": "V-2206", "dayOffset": 6, "school": "Holloway Park School", "country": "UK", "year": "Year 8", "students": 26, "guide": "ariadna.cascales", "status": "Confirmed", "contact": "Mr. T. Barrow", "notes": "Lunch arranged in the visitor cafeteria" },
+  { "id": "V-2207", "dayOffset": 9, "school": "Willowbrook College", "country": "IE", "year": "Year 11", "students": 22, "guide": "monica.gaztambide", "status": "Pending", "contact": "Ms. S. Doyle", "notes": "Date to be confirmed by the school" }
+]

@@ -1,0 +1,138 @@
+; GLOBAL CONFIG
+[all:vars]
+; domain_name : folder inside ad/
+domain_name=HOAD-Light
+
+; administrator user
+admin_user=administrator
+
+; global settings inventory default value
+keyboard_layouts=["en-US", "es-ES"]
+
+; modify this to add a default route
+add_route=no
+route_gateway=192.168.56.1
+route_network=10.0.0.0/8
+
+;force_dns_server
+force_dns_server=no
+dns_server=1.1.1.1
+
+;dns server forwarder
+dns_server_forwarder=1.1.1.1
+
+; winrm connection (windows)
+ansible_user=vagrant
+ansible_password=vagrant
+ansible_connection=winrm
+ansible_winrm_server_cert_validation=ignore
+ansible_winrm_operation_timeout_sec=400
+ansible_winrm_read_timeout_sec=500
+# ansible_winrm_transport=basic
+# ansible_port=5985
+
+; proxy settings (the lab need internet for some install, if you are behind a proxy you should set the proxy here)
+enable_http_proxy=no
+ad_http_proxy=http://x.x.x.x:xxxx
+ad_https_proxy=http://x.x.x.x:xxxx
+
+; LAB SCENARIO CONFIGURATION -----------------------------
+; dc01  PRINTROOM    mint.local  (DC)
+; srv01 CONTROLROOM  mint.local  (ADCS + web enrollment, MSSQL Express)
+; lx01  LOBBY        mint.local  (Debian 12 on Ludus, Ubuntu 24.04 elsewhere, SSSD)
+
+; computers inside domain (mandatory)
+; usage : build.yml, ad-relations.yml, ad-servers.yml, vulnerabilities.yml
+[domain]
+dc01
+srv01
+
+; linux computers enrolled with sssd
+; usage : ad-enroll_linux.yml, vulnerabilities.yml
+[linux_domain]
+lx01
+
+; domain controler (mandatory)
+; usage : ad-acl.yml, ad-data.yml, ad-relations.yml, laps.yml
+[dc]
+dc01
+
+; domain server to enroll (mandatory if you want servers)
+; usage : ad-data.yml, ad-servers.yml, laps.yml
+[server]
+srv01
+
+; workstation to enroll (mandatory if you want workstation)
+; usage : ad-servers.yml, laps.yml
+[workstation]
+
+; parent domain controler (mandatory)
+; usage : ad-servers.yml
+[parent_dc]
+dc01
+
+; child domain controler (need a fqdn child_name.parent_name)
+; usage : ad-servers.yml
+[child_dc]
+
+; external trust, need domain trust entry in config (bidirectionnal)
+; usage : ad-trusts.yml
+[trust]
+
+; install adcs (enterprise root CA, web enrollment from config.json)
+; usage : adcs.yml
+[adcs]
+srv01
+
+; install the GOAD ESC templates (not used, HOAD installs its own templates)
+; usage : adcs.yml
+[adcs_customtemplates]
+
+; install iis with default website asp upload on 80
+; usage : servers.yml
+[iis]
+
+; install mssql
+; usage : servers.yml
+[mssql]
+srv01
+
+; install mssql gui
+; usage : servers.yml
+[mssql_ssms]
+
+; install webdav
+[webdav]
+
+; laps
+; usage : laps.yml
+[laps_dc]
+dc01
+
+[laps_server]
+srv01
+
+[laps_workstation]
+
+; allow computer update
+; usage : update.yml
+[update]
+
+; disable update
+; usage : update.yml
+[no_update]
+dc01
+srv01
+
+; allow defender
+; usage : security.yml
+[defender_on]
+dc01
+
+; disable defender
+; usage : security.yml
+[defender_off]
+srv01
+
+;stay empty until override
+[extensions]

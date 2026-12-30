@@ -1,0 +1,130 @@
+---
+# HOAD version of GOAD's ad-enroll_linux.yml
+# Same enrollment, with two fixes for HOAD:
+#  - Debian 12 does not ship systemd-resolved, which the GOAD role configures and restarts,
+#    so it is installed first and pointed to the DC of the domain, with LLMNR and mDNS off.
+#    Ubuntu 24.04 already has it (apt is a no-op there) and gets the same configuration.
+#    Ubuntu also gets a routing domain for the lab domain, see the Ubuntu-only tasks.
+#  - The DNS record of each Linux machine is only added on the DC of its own domain
+#    (GOLDVAULT has no mint.local zone, so GOAD's playbook fails there).
+
+# Load datas
+- import_playbook: data.yml
+  vars:
+    data_path: "../ad/{{domain_name}}/data/"
+
+- name: Enroll linux machine to domain
+  hosts: linux_domain
+  become: yes
+  pre_tasks:
+    - name: Install systemd-resolved (not installed by default on Debian 12, already on Ubuntu)
+      apt:
+        name: systemd-resolved
+        state: present
+        update_cache: yes
+      when: ansible_os_family == 'Debian'
+
+    - name: Point systemd-resolved to the DC before the role runs
+      lineinfile:
+        path: /etc/systemd/resolved.conf
+        regexp: '^#?DNS='
+        line: "DNS={{ dc_ip }}"
+        create: yes
+      when: ansible_os_family == 'Debian'
+
+    - name: Folder for systemd-resolved drop-ins
+      file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        mode: "0755"
+      when: ansible_os_family == 'Debian'
+
+    # A stock Debian 12 does not answer LLMNR. systemd-resolved would, on UDP 5355,
+    # and that port is also what a responder run from LOBBY needs.
+    - name: Turn off LLMNR and mDNS in systemd-resolved
+      copy:
+        dest: /etc/systemd/resolved.conf.d/hoad.conf
+        content: |
+          # HOAD: systemd-resolved is only here for the GOAD enrollment role
+          [Resolve]
+          LLMNR=no
+          MulticastDNS=no
+        mode: "0644"
+      when: ansible_os_family == 'Debian'
+
+    # Ubuntu 24.04 only. With a second NIC (Vagrant NAT, cloud) DHCP hands out another DNS
+    # server, and resolved sends .local names only to mDNS unless a domain is routed
+    # explicitly. A global routing domain sends mint.local (and its SRV records) to the DC.
+    - name: Route the lab domain to the DC in systemd-resolved (Ubuntu)
+      copy:
+        dest: /etc/systemd/resolved.conf.d/hoad-domain.conf
+        content: |
+          # HOAD: the lab domain is resolved by its DC, whatever DNS DHCP gives on other NICs
+          [Resolve]
+          Domains=~{{ domain }}
+        mode: "0644"
+      when: ansible_distribution == 'Ubuntu'
+
+    - name: Keep the hostname set by the enrollment (cloud-init, Ubuntu)
+      stat:
+        path: /etc/cloud/cloud.cfg.d
+      register: cloud_cfg_dir
+      when: ansible_distribution == 'Ubuntu'
+
+    - name: Do not let cloud-init reset the hostname on reboot (Ubuntu)
+      copy:
+        dest: /etc/cloud/cloud.cfg.d/99-hoad-hostname.cfg
+        content: |
+          preserve_hostname: true
+        mode: "0644"
+      when:
+        - ansible_distribution == 'Ubuntu'
+        - cloud_cfg_dir.stat.exists | default(false)
+
+    - name: Start systemd-resolved
+      systemd:
+        name: systemd-resolved
+        state: restarted
+        enabled: yes
+      when: ansible_os_family == 'Debian'
+  roles:
+  - { role: 'linux/add_linux_to_domain', tags: 'linux_domain'}
+  post_tasks:
+    # The GOAD role links /etc/resolv.conf to the resolved file that lists the servers
+    # directly, global DNS (the DC) first, as on GOAD's own Ubuntu lx01. That link is kept;
+    # this only stops the deploy here if the DC name does not resolve.
+    - name: Check that the DC name resolves (Ubuntu)
+      command: "getent hosts {{ dc_fqdn }}"
+      changed_when: false
+      retries: 5
+      delay: 3
+      register: dc_lookup
+      until: dc_lookup.rc == 0
+      when: ansible_distribution == 'Ubuntu'
+  vars:
+    hostname: "{{lab.hosts[dict_key].hostname}}"
+    domain: "{{lab.hosts[dict_key].domain}}"
+    dc_key: "{{lab.domains[domain].dc}}"
+    dc_name: "{{lab.hosts[dc_key].hostname}}"
+    dc_fqdn: "{{dc_name}}.{{domain}}"
+    dc_ip: "{{hostvars[dc_key].ansible_host}}"
+    domain_username: "{{admin_user}}"
+    domain_password: "{{lab.domains[domain].domain_password}}"
+    sudoers_group: "{{lab.hosts[dict_key].local_groups.sudoers | default([])}}"
+    ssh_group: "{{lab.hosts[dict_key].local_groups.ssh | default([])}}"
+
+- name: Setup DNS records for linux machines on the DC of their domain
+  hosts: dc
+  tasks:
+    - name: Add DNS record for each linux_domain machine of this domain
+      include_role:
+        name: add_dns_record
+      vars:
+        domain: "{{ lab.hosts[linux_host].domain }}"
+        record_name: "{{ lab.hosts[linux_host].hostname }}"
+        record_type: "A"
+        record_value: "{{ hostvars[linux_host].ansible_host }}"
+      loop: "{{ groups['linux_domain'] }}"
+      loop_control:
+        loop_var: linux_host
+      when: lab.hosts[linux_host].domain == lab.hosts[dict_key].domain
