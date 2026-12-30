@@ -57,7 +57,7 @@ load <instance_id>
 disable_vagrant
 ```
 
-Then restart the machines from VirtualBox or VMware, to remove the secrets left in memory. Do not use the `start` command of goad : vagrant can not log in anymore, so it waits until a timeout.
+Then restart the machines from VirtualBox or VMware, to remove the secrets left in memory. Do not use the `start` and `stop` commands of goad : vagrant can not log in anymore, so they wait until a timeout. Stop the machines from VirtualBox or VMware too.
 
 `enable_vagrant` works on the Windows machines only. On LOBBY use `vagrant ssh <vm_name>` from the `provider` folder of the instance, and then `sudo passwd -u vagrant`.
 
