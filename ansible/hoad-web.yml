@@ -1,0 +1,4 @@
+---
+# HOAD webs (School Trip Visits portal and Mint Git), installed with the HOAD and HOAD-Light labs.
+# The roles are in extensions/hoad-web.
+- import_playbook: "../extensions/hoad-web/ansible/install.yml"

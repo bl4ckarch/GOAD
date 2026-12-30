@@ -23,7 +23,7 @@
 #       ansible-playbook -i ../ad/HOAD/data/inventory -i <provider inventory> hoad-verify.yml
 #   The playbook finishes with an error if any check fails, so it can be used in a pipeline.
 #
-# Files it reads (paths relative to the ansible folder of GOAD, where install.sh copies it)
+# Files it reads (paths relative to the ansible folder)
 #   ../ad/<domain_name>/data/config.json         lab data (through GOAD data.yml)
 #   ../ad/<domain_name>/scripts/*.ps1             to find the scheduled tasks created by the scripts
 #   ../extensions/hoad-web/data/config.json      web extension data

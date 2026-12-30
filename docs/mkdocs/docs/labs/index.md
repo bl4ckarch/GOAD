@@ -14,5 +14,8 @@
 - Challenge lab :
     - [NHA](NHA.md) : A challenge with 5 vms and 2 domains. no schema provided, you will have to find out how break it.
 
+- Community lab :
+    - [HOAD](HOAD.md) : 4 vms, 2 forests, 2 domains, by [Javier Olmedo](https://github.com/JavierOlmedo) (HOAD-Light : 3 vms, 1 domain)
+
 - POC lab :
     - [MINILAB](MINILAB.md): 2 vms, 1 forest, 1 domain (basic lab with one DC (windows server 2019) and one Workstation (windows 10))

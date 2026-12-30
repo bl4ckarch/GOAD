@@ -72,6 +72,48 @@ DRACARYS:
   - reboot.yml
   - glpi.yml
 
+HOAD:
+  - build.yml
+  - ad-servers.yml
+  - ad-parent_domain.yml
+  - ad-members.yml
+  - hoad-enroll_linux.yml
+  - ad-trusts.yml
+  - ad-data.yml
+  - ad-gmsa.yml
+  - laps.yml
+  - ad-relations.yml
+  - adcs.yml
+  - servers.yml
+  - security.yml
+  - vulnerabilities.yml
+  # after vulnerabilities.yml : the RedJumpsuit template must exist
+  - ad-acl.yml
+  - reboot.yml
+  # webs last, on the finished domain
+  - hoad-web.yml
+
+HOAD-Light:
+  - build.yml
+  - ad-servers.yml
+  - ad-parent_domain.yml
+  - ad-members.yml
+  - hoad-enroll_linux.yml
+  - ad-trusts.yml
+  - ad-data.yml
+  - ad-gmsa.yml
+  - laps.yml
+  - ad-relations.yml
+  - adcs.yml
+  - servers.yml
+  - security.yml
+  - vulnerabilities.yml
+  # after vulnerabilities.yml : the RedJumpsuit template must exist
+  - ad-acl.yml
+  - reboot.yml
+  # webs last, on the finished domain
+  - hoad-web.yml
+
 default:
   - build.yml
   - ad-servers.yml

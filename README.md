@@ -53,3 +53,5 @@ This lab use free Windows VM only (180 days). After that delay enter a license o
 <div align="center">
 <img alt="SCCM" width="600" src="./docs/img/dracarys_logo.png">
 </div>
+
+- [HOAD](https://orange-cyberdefense.github.io/GOAD/labs/HOAD/) : A community lab by [Javier Olmedo](https://github.com/JavierOlmedo) with 4 vms, 2 forests and 2 domains (HOAD-Light : 3 vms, 1 domain).
