@@ -71,6 +71,13 @@ class LabInstances:
             provider = f'[dark_orange3]{provider}[/dark_orange3]'
         return provider
 
+    @staticmethod
+    def display_ip_range(instance):
+        # ludus chooses the ip range during the deployment, the value of the config is not used
+        if instance.provider_name == LUDUS and instance.status not in [PROVIDED, READY]:
+            return 'set by ludus'
+        return instance.ip_range + '.0/24'
+
     def show_instances(self, lab_name='', provider_name='', current_instance_id='', filter_instance_id=''):
         instance_found = False
         table = Table()
@@ -95,7 +102,7 @@ class LabInstances:
             table.add_row(f'[red]> [/red][green]{instance_id}[/green]' if instance_id == current_instance_id else instance_id,
                           instance.lab_name,
                           self.color_provider(instance.provider_name),
-                          instance.ip_range + '.0/24',
+                          self.display_ip_range(instance),
                           self.color_status(instance.status),
                           'Yes' if instance.is_default else 'No',
                           ", ".join(instance.extensions)
