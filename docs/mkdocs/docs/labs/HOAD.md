@@ -46,6 +46,16 @@ load <instance_id>
 provision hoad-verify.yml
 ```
 
+On VirtualBox and VMware, disable the vagrant user before playing : it is administrator of every machine and its password is known. 
+```
+load <instance_id>
+disable_vagrant
+```
+
+Then restart the machines from VirtualBox or VMware, to remove the secrets left in memory. Do not use the `start` command of goad : vagrant can not log in anymore, so it waits until a timeout.
+
+`enable_vagrant` works on the Windows machines only. On LOBBY use `vagrant ssh <vm_name>` from the `provider` folder of the instance, and then `sudo passwd -u vagrant`.
+
 ## Walkthrough (spoilers)
 
 - [hackpuntes.com (EN)](https://hackpuntes.com/posts/labs/hoad/)
