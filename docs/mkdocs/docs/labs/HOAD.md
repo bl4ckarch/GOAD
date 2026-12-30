@@ -25,7 +25,7 @@
 ## Status
 
 !!! warning
-    The author tested the lab on Ludus. HOAD-Light was also installed on VMware Workstation. The other providers have not been deployed yet.
+    The author tested the lab on Ludus. HOAD and HOAD-Light were also installed on VMware Workstation. The other providers have not been deployed yet.
 
 RAM needed : about 15 GB for HOAD, 11 GB for HOAD-Light.
 
