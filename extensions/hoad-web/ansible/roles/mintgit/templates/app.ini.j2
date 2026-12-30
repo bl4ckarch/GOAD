@@ -1,0 +1,65 @@
+{% set base = git.install_dir | replace('\\', '/') %}
+; Mint Git - Gitea {{ git.gitea_version }}
+; Written once by the HOAD installer. Gitea adds its own generated secrets.
+APP_NAME = Mint Git
+RUN_USER = {{ git.service_account }}
+RUN_MODE = prod
+WORK_PATH = {{ base }}
+
+[server]
+PROTOCOL         = http
+DOMAIN           = {{ host_fqdn }}
+HTTP_ADDR        = 0.0.0.0
+HTTP_PORT        = {{ git.http_port }}
+ROOT_URL         = http://{{ host_fqdn }}:{{ git.http_port }}/
+APP_DATA_PATH    = {{ base }}/data
+DISABLE_SSH      = true
+START_SSH_SERVER = false
+OFFLINE_MODE     = true
+LFS_START_SERVER = false
+
+[database]
+DB_TYPE = sqlite3
+PATH    = {{ base }}/data/gitea.db
+
+[repository]
+ROOT           = {{ base }}/data/gitea-repositories
+DEFAULT_BRANCH = main
+
+[git]
+PATH = C:/Program Files/Git/cmd/git.exe
+
+[security]
+INSTALL_LOCK       = true
+SECRET_KEY         = {{ lookup('password', '/dev/null chars=ascii_letters,digits length=64') }}
+PASSWORD_HASH_ALGO = pbkdf2
+
+[service]
+DISABLE_REGISTRATION              = false
+REQUIRE_SIGNIN_VIEW               = false
+REGISTER_EMAIL_CONFIRM            = false
+ENABLE_NOTIFY_MAIL                = false
+DEFAULT_KEEP_EMAIL_PRIVATE        = true
+DEFAULT_ALLOW_CREATE_ORGANIZATION = true
+NO_REPLY_ADDRESS                  = noreply.mint.local
+
+[mailer]
+ENABLED = false
+
+[session]
+PROVIDER = file
+
+[log]
+MODE      = file
+LEVEL     = info
+ROOT_PATH = {{ base }}/log
+
+[ui]
+SHOW_USER_EMAIL = false
+
+[ui.meta]
+AUTHOR      = The Mint
+DESCRIPTION = Mint Git - internal source code of The Mint
+
+[api]
+ENABLE_SWAGGER = true

@@ -1,0 +1,1161 @@
+---
+# HOAD and HOAD-Light deployment check (read only)
+#
+# What it does
+#   Compares what is deployed with what the lab configuration says it should be.
+#   It reads the lab data (users, groups, ACLs, SPNs, ADCS templates, MSSQL, gMSA, trust...)
+#   and the web extension data, then queries every machine and prints one OK/FAIL table.
+#   Nothing is changed on the machines, no certificate is requested and nobody logs in
+#   as a lab user. Windows checks run with the same administration account GOAD uses
+#   (<domain>\administrator, from the lab data). The only exceptions are the MSSQL
+#   queries, which run as the SQL service account exactly as the GOAD installer does, and
+#   the history of one Mint Git file, read through its API with the Gitea administrator.
+#
+# Which machines
+#   HOAD: dc01 (PRINTROOM), srv01 (CONTROLROOM), dc02 (GOLDVAULT), lx01 (LOBBY).
+#   HOAD-Light: the same without dc02. Checks of a machine that is not in the
+#   inventory do not run. Items that depend on the patch level of the OS are only reported.
+#
+# How to launch it
+#   From the GOAD console, with the instance already deployed:
+#       provision hoad-verify.yml
+#   Or by hand from the ansible folder of GOAD, with the inventories of the instance:
+#       ansible-playbook -i ../ad/HOAD/data/inventory -i <provider inventory> hoad-verify.yml
+#   The playbook finishes with an error if any check fails, so it can be used in a pipeline.
+#
+# Files it reads (paths relative to the ansible folder)
+#   ../ad/<domain_name>/data/config.json         lab data (through GOAD data.yml)
+#   ../ad/<domain_name>/scripts/*.ps1             to find the scheduled tasks created by the scripts
+#   ../extensions/hoad-web/data/config.json      web extension data
+
+# Load datas
+- import_playbook: data.yml
+  vars:
+    data_path: "../ad/{{domain_name}}/data/"
+
+# -----------------------------------------------------------------------------------------
+# Active Directory content on every domain controller
+# -----------------------------------------------------------------------------------------
+- name: Check Active Directory content on the domain controllers
+  hosts: dc
+  gather_facts: false
+  vars_files:
+    - "../extensions/hoad-web/data/config.json"
+  vars:
+    # PowerShell helpers shared by all the checks (the same text is reused in the other plays)
+    ps_prelude: &ps_prelude |
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      $HoadRes = New-Object System.Collections.ArrayList
+      function Add-R([string]$c, [bool]$ok, [string]$det, [bool]$info = $false) {
+          [void]$HoadRes.Add([pscustomobject]@{ component = $c; ok = $ok; detail = $det; info = $info })
+      }
+      # Runs one check. The block returns @{ ok = ...; detail = ... } and nothing else matters.
+      function Check([string]$c, [scriptblock]$s) {
+          try {
+              $o = @(& $s)
+              $r = $o[$o.Count - 1]
+              Add-R $c ([bool]$r.ok -or [bool]$r.info) ([string]$r.detail) ([bool]$r.info)
+          } catch {
+              Add-R $c $false ('could not check: ' + $_.Exception.Message)
+          }
+      }
+      function Res($bad) {
+          @{ ok = (@($bad).Count -eq 0); detail = (@($bad) -join ', ') }
+      }
+      function Get-Payload([string]$b64) {
+          [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) | ConvertFrom-Json
+      }
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    dom: "{{ lab.domains[domain] }}"
+    domain_username: "{{ domain }}\\{{ admin_user }}"
+    domain_password: "{{ dom.domain_password }}"
+    ansible_become: yes
+    ansible_become_method: runas
+    ansible_become_user: "{{ domain_username }}"
+    ansible_become_password: "{{ domain_password }}"
+    # Lab data for this domain, without passwords
+    dc_payload: |-
+      {%- set users = {} -%}
+      {%- for k, v in dom.users.items() -%}
+      {%- set _ = users.update({k: {'description': v.description, 'city': v.city, 'path': v.path, 'groups': v.groups, 'spns': v.spns | default([])}}) -%}
+      {%- endfor -%}
+      {%- set comps = [] -%}
+      {%- for k, h in lab.hosts.items() -%}
+      {%- if h.domain == domain and k in groups['all'] -%}
+      {%- set _ = comps.append({'name': h.hostname, 'ip': (hostvars[k].ansible_host if (h.os | default('')) == 'linux' else '')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set aliases = [] -%}
+      {%- if 'lx01' in groups['all'] and lab.hosts['lx01'].domain == domain -%}
+      {%- set _ = aliases.append({'alias': lab_extension.hoad_web.schooltrip.dns_alias, 'target': lab.hosts['lx01'].hostname ~ '.' ~ domain}) -%}
+      {%- endif -%}
+      {%- if 'srv01' in groups['all'] and lab.hosts['srv01'].domain == domain -%}
+      {%- set _ = aliases.append({'alias': lab_extension.hoad_web.mintgit.dns_alias, 'target': lab.hosts['srv01'].hostname ~ '.' ~ domain}) -%}
+      {%- endif -%}
+      {{- {
+        'label': lab.hosts[dict_key].hostname | upper,
+        'domain': domain,
+        'trust': dom.trust | default(''),
+        'ca_server': dom.ca_server | default(''),
+        'ous': dom.organisation_units | default({}),
+        'groups': dom.groups | default({}),
+        'users': users,
+        'acls': dom.acls | default({}),
+        'members': dom.multi_domain_groups_member | default({}),
+        'gmsa': dom.gmsa | default({}),
+        'templates': lab.hosts[dict_key].vulns_vars.adcs_templates | default({}),
+        'scripts': lab.hosts[dict_key].scripts | default([]),
+        'computers': comps,
+        'aliases': aliases,
+        'laps': {
+          'path': dom.laps_path | default(''),
+          'readers': dom.laps_readers | default([]),
+          'computers': lab.hosts.items() | selectattr('0', 'in', groups['all']) | map(attribute='1')
+                       | selectattr('domain', 'equalto', domain) | selectattr('use_laps', 'defined') | selectattr('use_laps')
+                       | map(attribute='hostname') | list
+        }
+      } | to_json | b64encode -}}
+  tasks:
+    - name: Domain controller content against the lab data
+      ansible.windows.win_powershell:
+        script: |
+          {{ ps_prelude }}
+          Import-Module ActiveDirectory
+          $d = Get-Payload '{{ dc_payload }}'
+          $lbl = $d.label
+          $cfg = (Get-ADRootDSE).configurationNamingContext
+          try {
+              # ---- computer accounts and DNS records of the machines of this domain
+              foreach ($c in @($d.computers)) {
+                  $cn = $c.name
+                  Check "${lbl}: computer account $cn" {
+                      $o = Get-ADComputer -Filter "Name -eq '$cn'"
+                      if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                      @{ ok = $true; detail = '' }
+                  }
+                  if ($c.ip) {
+                      $ip = $c.ip
+                      Check "${lbl}: DNS record $cn" {
+                          $rec = @(Get-DnsServerResourceRecord -ZoneName $d.domain -Name $cn -RRType A -ErrorAction SilentlyContinue)
+                          $have = @($rec | ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString })
+                          if ($have -contains $ip) { return @{ ok = $true; detail = '' } }
+                          @{ ok = $false; detail = "expected $ip, found: $($have -join ' ')" }
+                      }
+                  }
+              }
+              foreach ($a in @($d.aliases)) {
+                  $al = $a.alias
+                  $tg = $a.target
+                  Check "${lbl}: DNS alias $al" {
+                      $rec = @(Get-DnsServerResourceRecord -ZoneName $d.domain -Name $al -RRType CNAME -ErrorAction SilentlyContinue)
+                      $have = @($rec | ForEach-Object { $_.RecordData.HostNameAlias.TrimEnd('.') })
+                      if ($have -contains $tg) { return @{ ok = $true; detail = '' } }
+                      @{ ok = $false; detail = "expected $tg, found: $($have -join ' ')" }
+                  }
+              }
+
+              # ---- organisational units
+              foreach ($p in $d.ous.PSObject.Properties) {
+                  $n = $p.Name
+                  $dn = "OU=$n,$($p.Value.path)"
+                  Check "${lbl}: OU $n" {
+                      $o = Get-ADObject -LDAPFilter "(distinguishedName=$dn)"
+                      @{ ok = [bool]$o; detail = 'missing' }
+                  }
+              }
+
+              # ---- groups (scope, container and manager)
+              $scopeName = @{ universal = 'Universal'; global = 'Global'; domainlocal = 'DomainLocal' }
+              foreach ($scope in 'universal', 'global', 'domainlocal') {
+                  foreach ($p in $d.groups.$scope.PSObject.Properties) {
+                      $gn = $p.Name
+                      $g = $p.Value
+                      $want = $scopeName[$scope]
+                      Check "${lbl}: group $gn" {
+                          $o = Get-ADGroup -Filter "SamAccountName -eq '$gn'" -Properties ManagedBy
+                          if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                          $bad = @()
+                          if ([string]$o.GroupScope -ne $want) { $bad += "scope is $($o.GroupScope), expected $want" }
+                          if ($o.DistinguishedName -ne "CN=$gn,$($g.path)") { $bad += 'wrong container' }
+                          if ($g.managed_by) {
+                              $m = Get-ADUser -Filter "SamAccountName -eq '$($g.managed_by)'"
+                              if (-not $m -or $o.ManagedBy -ne $m.DistinguishedName) { $bad += "manager is not $($g.managed_by)" }
+                          }
+                          Res $bad
+                      }
+                  }
+              }
+
+              # ---- users (account, description, container, groups) and SPNs
+              foreach ($p in $d.users.PSObject.Properties) {
+                  $sam = $p.Name
+                  $u = $p.Value
+                  Check "${lbl}: user $sam" {
+                      $o = Get-ADUser -Filter "SamAccountName -eq '$sam'" -Properties Description, City, Enabled
+                      if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                      $bad = @()
+                      if (-not $o.Enabled) { $bad += 'disabled' }
+                      if ([string]$o.Description -ne [string]$u.description) { $bad += 'description differs' }
+                      if ([string]$o.City -ne [string]$u.city) { $bad += 'city differs' }
+                      if (-not $o.DistinguishedName.EndsWith(",$($u.path)", [System.StringComparison]::OrdinalIgnoreCase)) { $bad += 'wrong container' }
+                      $have = @(Get-ADPrincipalGroupMembership -Identity $o | ForEach-Object { $_.Name })
+                      foreach ($gname in @($u.groups)) {
+                          if ($have -notcontains $gname) { $bad += "not in group $gname" }
+                      }
+                      Res $bad
+                  }
+                  if (@($u.spns).Count -gt 0) {
+                      Check "${lbl}: SPN of $sam" {
+                          $o = Get-ADUser -Filter "SamAccountName -eq '$sam'" -Properties ServicePrincipalNames
+                          if (-not $o) { return @{ ok = $false; detail = 'account missing' } }
+                          $bad = @()
+                          foreach ($s in @($u.spns)) {
+                              if (@($o.ServicePrincipalNames) -notcontains $s) { $bad += "missing $s" }
+                          }
+                          Res $bad
+                      }
+                  }
+              }
+
+              # ---- members that come from another domain
+              foreach ($p in $d.members.PSObject.Properties) {
+                  $grp = $p.Name
+                  foreach ($m in @($p.Value)) {
+                      Check "${lbl}: $grp includes $m" {
+                          $sid = (New-Object System.Security.Principal.NTAccount($m)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+                          $o = Get-ADGroup -Filter "SamAccountName -eq '$grp'" -Properties member
+                          if (-not $o) { return @{ ok = $false; detail = 'group missing' } }
+                          $hit = @($o.member | Where-Object { $_ -like "CN=$sid,CN=ForeignSecurityPrincipals,*" })
+                          @{ ok = ($hit.Count -gt 0); detail = 'not a member' }
+                      }
+                  }
+              }
+
+              # ---- ACLs of the lab data
+              $ext = @{
+                  'Ext-User-Force-Change-Password' = @('ExtendedRight', '00299570-246d-11d0-a768-00aa006e0529')
+                  'Ext-Write-Self-Membership'      = @('WriteProperty', 'bf9679c0-0de6-11d0-a285-00aa003049e2')
+                  'Ext-Self-Self-Membership'       = @('Self', 'bf9679c0-0de6-11d0-a285-00aa003049e2')
+                  'Ext-ManageCA'                   = @('ExtendedRight', '18e470eb-9b98-47c5-896e-146c5c77100d')
+                  'Ext-Write-SPN'                  = @('WriteProperty', 'f3a64788-5306-11d1-a9c5-0000f80367c1')
+              }
+              foreach ($p in $d.acls.PSObject.Properties) {
+                  $an = $p.Name
+                  $a = $p.Value
+                  Check "${lbl}: ACL $an" {
+                      if ($a.for.StartsWith('NT AUTHORITY')) {
+                          $sid = (New-Object System.Security.Principal.NTAccount($a.for)).Translate([System.Security.Principal.SecurityIdentifier])
+                      } else {
+                          $who = Get-ADObject -Filter "SamAccountName -eq '$($a.for)'" -Properties objectSid
+                          if (-not $who) { return @{ ok = $false; detail = "principal $($a.for) not found" } }
+                          $sid = $who.objectSid
+                      }
+                      if ($a.to -match ',') {
+                          $tdn = $a.to
+                      } else {
+                          $to = Get-ADObject -Filter "SamAccountName -eq '$($a.to)'"
+                          if (-not $to) { return @{ ok = $false; detail = "target $($a.to) not found" } }
+                          $tdn = $to.DistinguishedName
+                      }
+                      $guid = $null
+                      if ($ext.ContainsKey($a.right)) {
+                          $rt = [System.DirectoryServices.ActiveDirectoryRights]$ext[$a.right][0]
+                          $guid = [guid]$ext[$a.right][1]
+                      } else {
+                          $rt = [System.DirectoryServices.ActiveDirectoryRights]$a.right
+                      }
+                      $acl = Get-Acl -Path "AD:\$tdn"
+                      $hit = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+                          $_.AccessControlType -eq 'Allow' -and
+                          $_.IdentityReference.Value -eq $sid.Value -and
+                          (($_.ActiveDirectoryRights -band $rt) -eq $rt) -and
+                          ($null -eq $guid -or $_.ObjectType -eq $guid)
+                      })
+                      @{ ok = ($hit.Count -gt 0); detail = "no allow entry for $($a.right)" }
+                  }
+              }
+
+              # ---- GenericWrite on a computer account is only useful with another machine account
+              if (@($d.acls.PSObject.Properties | Where-Object { ([string]$_.Value.to).EndsWith('$') }).Count -gt 0) {
+                  Check "${lbl}: machine accounts a user can add" {
+                      $q = (Get-ADObject -Identity (Get-ADDomain).DistinguishedName -Properties 'ms-DS-MachineAccountQuota').'ms-DS-MachineAccountQuota'
+                      @{ ok = ([int]$q -gt 0); detail = "ms-DS-MachineAccountQuota is '$q', expected more than 0" }
+                  }
+              }
+
+              # ---- LAPS: stored passwords and who can read them (the password is never printed)
+              if (@($d.laps.computers).Count -gt 0) {
+                  foreach ($cn in @($d.laps.computers)) {
+                      Check "${lbl}: LAPS password of $cn" {
+                          $o = Get-ADComputer -Filter "Name -eq '$cn'" -Properties 'ms-Mcs-AdmPwd'
+                          if (-not $o) { return @{ ok = $false; detail = 'computer account missing' } }
+                          $bad = @()
+                          if (-not $o.'ms-Mcs-AdmPwd') { $bad += 'no password stored' }
+                          if (-not $o.DistinguishedName.EndsWith(",$($d.laps.path)", [System.StringComparison]::OrdinalIgnoreCase)) { $bad += "not in $($d.laps.path)" }
+                          Res $bad
+                      }
+                  }
+                  foreach ($rd in @($d.laps.readers)) {
+                      Check "${lbl}: LAPS readers include $rd" {
+                          $schema = (Get-ADRootDSE).schemaNamingContext
+                          $at = Get-ADObject -SearchBase $schema -LDAPFilter '(lDAPDisplayName=ms-Mcs-AdmPwd)' -Properties schemaIDGUID
+                          if (-not $at) { return @{ ok = $false; detail = 'LAPS schema missing' } }
+                          $guid = [guid]$at.schemaIDGUID
+                          $who = Get-ADObject -Filter "SamAccountName -eq '$rd'" -Properties objectSid
+                          if (-not $who) { return @{ ok = $false; detail = 'principal not found' } }
+                          # both rights are needed, in one entry or in two
+                          $need = [int][System.DirectoryServices.ActiveDirectoryRights]'ReadProperty, ExtendedRight'
+                          $have = 0
+                          $acl = Get-Acl -Path "AD:\$($d.laps.path)"
+                          foreach ($r in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                              if ($r.AccessControlType -eq 'Allow' -and $r.IdentityReference.Value -eq $who.objectSid.Value -and $r.ObjectType -eq $guid) {
+                                  $have = $have -bor [int]$r.ActiveDirectoryRights
+                              }
+                          }
+                          @{ ok = (($have -band $need) -eq $need); detail = "no right to read the passwords in $($d.laps.path)" }
+                      }
+                  }
+              }
+
+              # ---- certificate templates and their publication on the CA
+              foreach ($p in $d.templates.PSObject.Properties) {
+                  $tn = $p.Value.template_name
+                  $tf = $p.Value.template_file
+                  Check "${lbl}: certificate template $tn" {
+                      $base = "CN=Certificate Templates,CN=Public Key Services,CN=Services,$cfg"
+                      $o = Get-ADObject -SearchBase $base -Filter "Name -eq '$tn'" -Properties *
+                      if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                      $bad = @()
+                      if (Test-Path -LiteralPath $tf) {
+                          $j = Get-Content -LiteralPath $tf -Raw | ConvertFrom-Json
+                          $attrs = 'msPKI-Certificate-Name-Flag', 'msPKI-Enrollment-Flag', 'msPKI-RA-Signature', 'msPKI-Template-Schema-Version',
+                                   'msPKI-Certificate-Application-Policy', 'msPKI-RA-Application-Policies', 'pKIExtendedKeyUsage', 'msPKI-Private-Key-Flag'
+                          foreach ($at in $attrs) {
+                              $w = $j.$at
+                              if ($null -eq $w) { continue }
+                              $h = $o.$at
+                              if ($w -is [array]) {
+                                  $ws = (@($w) | ForEach-Object { [string]$_ } | Sort-Object) -join ','
+                                  $hs = (@($h) | ForEach-Object { [string]$_ } | Sort-Object) -join ','
+                                  if ($ws -ne $hs) { $bad += "$at differs" }
+                              } elseif ([int64]$w -ne [int64]$h) {
+                                  $bad += "$at differs"
+                              }
+                          }
+                      }
+                      if ($d.ca_server) {
+                          $pub = @(Get-ADObject -SearchBase "CN=Enrollment Services,CN=Public Key Services,CN=Services,$cfg" -LDAPFilter '(objectClass=pKIEnrollmentService)' -Properties certificateTemplates |
+                                   ForEach-Object { $_.certificateTemplates })
+                          if ($pub -notcontains $tn) { $bad += 'not published on the CA' }
+                      }
+                      # GOAD lets Domain Users enroll in every template it creates
+                      $du = "$((Get-ADDomain).DomainSID.Value)-513"
+                      $enroll = [guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55'
+                      $acl = Get-Acl -Path "AD:\$($o.DistinguishedName)"
+                      $can = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+                          $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -eq $du -and
+                          $_.ObjectType -eq $enroll -and ([string]$_.ActiveDirectoryRights -match 'ExtendedRight|GenericAll')
+                      })
+                      if ($can.Count -eq 0) { $bad += 'Domain Users cannot enroll' }
+                      Res $bad
+                  }
+              }
+
+              # ---- settings made by the lab scripts of this domain controller
+              if ($d.scripts -contains 'asrep_roasting.ps1') {
+                  Check "${lbl}: Kerberos pre-authentication setting of ariadna.cascales" {
+                      $o = Get-ADUser -Filter "SamAccountName -eq 'ariadna.cascales'" -Properties DoesNotRequirePreAuth
+                      if (-not $o) { return @{ ok = $false; detail = 'account missing' } }
+                      @{ ok = [bool]$o.DoesNotRequirePreAuth; detail = 'pre-authentication is required' }
+                  }
+              }
+              if ($d.scripts -contains 'constrained_delegation.ps1') {
+                  Check "${lbl}: delegation settings of svc_printing" {
+                      $o = Get-ADUser -Filter "SamAccountName -eq 'svc_printing'" -Properties TrustedToAuthForDelegation, 'msDS-AllowedToDelegateTo'
+                      if (-not $o) { return @{ ok = $false; detail = 'account missing' } }
+                      $bad = @()
+                      if (-not $o.TrustedToAuthForDelegation) { $bad += 'protocol transition off' }
+                      $to = @($o.'msDS-AllowedToDelegateTo')
+                      foreach ($t in 'CIFS/controlroom.mint.local', 'CIFS/controlroom') {
+                          if ($to -notcontains $t) { $bad += "missing target $t" }
+                      }
+                      Res $bad
+                  }
+              }
+              if ($d.scripts -contains 'legacy_kerberos.ps1') {
+                  $legacy = @{ 'mint.local' = @('svc_printing', 'ariadna.cascales'); 'bank.local' = @('cesar.gandia') }
+                  foreach ($acc in @($legacy[$d.domain])) {
+                      Check "${lbl}: Kerberos encryption types of $acc" {
+                          $o = Get-ADUser -Filter "SamAccountName -eq '$acc'" -Properties 'msDS-SupportedEncryptionTypes'
+                          if (-not $o) { return @{ ok = $false; detail = 'account missing' } }
+                          $v = [int]$o.'msDS-SupportedEncryptionTypes'
+                          @{ ok = ($v -eq 28); detail = "value is $v, expected 28" }
+                      }
+                  }
+              }
+
+              # ---- forest trust and SID history
+              if ($d.trust) {
+                  Check "${lbl}: forest trust with $($d.trust)" {
+                      $t = @(Get-ADTrust -Filter * | Where-Object { $_.Name -eq $d.trust })
+                      if ($t.Count -eq 0) { return @{ ok = $false; detail = 'trust missing' } }
+                      $bad = @()
+                      if ([string]$t[0].Direction -ne 'BiDirectional') { $bad += "direction is $($t[0].Direction)" }
+                      if (-not $t[0].ForestTransitive) { $bad += 'not a forest trust' }
+                      Res $bad
+                  }
+                  if ($d.scripts -contains 'sidhistory.ps1') {
+                      Check "${lbl}: SID history accepted from $($d.trust)" {
+                          $t = @(Get-ADTrust -Filter * | Where-Object { $_.Name -eq $d.trust })
+                          if ($t.Count -eq 0) { return @{ ok = $false; detail = 'trust missing' } }
+                          $attr = [int]$t[0].TrustAttributes
+                          $on = ([bool]$t[0].SIDFilteringForestAware) -or (($attr -band 0x40) -ne 0)
+                          @{ ok = $on; detail = "trust attributes $attr, quarantined=$($t[0].SIDFilteringQuarantined), forest-aware=$($t[0].SIDFilteringForestAware)" }
+                      }
+                  }
+              }
+
+              # ---- group managed service accounts
+              foreach ($p in $d.gmsa.PSObject.Properties) {
+                  $g = $p.Value
+                  $gname = $g.gMSA_Name
+                  Check "${lbl}: gMSA $gname" {
+                      $o = Get-ADServiceAccount -Filter "Name -eq '$gname'" -Properties DNSHostName, ServicePrincipalNames, Enabled
+                      if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                      $bad = @()
+                      if (-not $o.Enabled) { $bad += 'disabled' }
+                      if ($o.DNSHostName -ne $g.gMSA_FQDN) { $bad += 'DNS host name differs' }
+                      foreach ($s in @($g.gMSA_SPNs)) {
+                          if (@($o.ServicePrincipalNames) -notcontains $s) { $bad += "missing SPN $s" }
+                      }
+                      Res $bad
+                  }
+                  if ($d.scripts -contains 'gmsa_vault.ps1') {
+                      Check "${lbl}: who can read the password of $gname" {
+                          $o = Get-ADServiceAccount -Filter "Name -eq '$gname'" -Properties PrincipalsAllowedToRetrieveManagedPassword, SamAccountName
+                          if (-not $o) { return @{ ok = $false; detail = 'gMSA missing' } }
+                          $expected = @()
+                          foreach ($hn in @($g.gMSA_HostNames)) {
+                              $c = Get-ADComputer -Filter "Name -eq '$hn'"
+                              if ($c) { $expected += $c.DistinguishedName } else { $expected += "computer $hn not found" }
+                          }
+                          $expected += (Get-ADGroup -Filter "SamAccountName -eq 'VaultSecurity'").DistinguishedName
+                          $have = @($o.PrincipalsAllowedToRetrieveManagedPassword)
+                          $bad = @()
+                          foreach ($e in $expected) { if ($have -notcontains $e) { $bad += "missing reader $e" } }
+                          foreach ($h in $have) { if ($expected -notcontains $h) { $bad += "unexpected reader $h" } }
+                          Res $bad
+                      }
+                      Check "${lbl}: group membership of $gname" {
+                          $o = Get-ADServiceAccount -Filter "Name -eq '$gname'" -Properties SamAccountName
+                          if (-not $o) { return @{ ok = $false; detail = 'gMSA missing' } }
+                          $mem = @(Get-ADGroupMember -Identity 'Backup Operators' | ForEach-Object { $_.SamAccountName })
+                          @{ ok = ($mem -contains $o.SamAccountName); detail = 'not in Backup Operators' }
+                      }
+                  }
+              }
+
+              # ---- optional paths that depend on the patch level: reported only
+              if ($d.scripts -contains 'badsuccessor.ps1') {
+                  Check "${lbl}: optional update-dependent path" {
+                      $f = 'C:\setup\hoad_badsuccessor.txt'
+                      if (-not (Test-Path -LiteralPath $f)) { return @{ info = $true; detail = 'status file not found' } }
+                      $first = (Get-Content -LiteralPath $f -TotalCount 1)
+                      $state = if ($first -match 'OPEN') { 'open' } elseif ($first -match 'CLOSED') { 'closed' } else { 'unknown' }
+                      @{ info = $true; detail = "state on this build: $state (see $f)" }
+                  }
+              }
+          } catch {
+              Add-R "${lbl}: Active Directory checks" $false ('script error: ' + $_.Exception.Message)
+          }
+          ConvertTo-Json -InputObject @($HoadRes) -Compress -Depth 4
+      register: chk_ad
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep the Active Directory results
+      set_fact:
+        verify_results: >-
+          {{ verify_results | default([]) +
+             (((chk_ad.output | default([]) | select('string') | list | last | default('') | trim) | from_json) if (chk_ad.output | default([]) | select('string') | list | last | default('') | trim).startswith('[')
+              else [{'component': (lab.hosts[dict_key].hostname | upper) ~ ': Active Directory checks', 'ok': false,
+                     'detail': 'the check script returned no results: ' ~ (chk_ad.error | default([]) | map(attribute='exception.message') | first | default(chk_ad.msg | default('no output')) | string | truncate(200))}]) }}
+
+# -----------------------------------------------------------------------------------------
+# Settings of every Windows machine (firewall, name resolution, signing, local groups, tasks)
+# -----------------------------------------------------------------------------------------
+- name: Check the settings of the Windows machines
+  hosts: domain
+  gather_facts: false
+  vars:
+    ps_prelude: *ps_prelude
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    domain_username: "{{ domain }}\\{{ admin_user }}"
+    domain_password: "{{ lab.domains[domain].domain_password }}"
+    ansible_become: yes
+    ansible_become_method: runas
+    ansible_become_user: "{{ domain_username }}"
+    ansible_become_password: "{{ domain_password }}"
+    win_payload: |-
+      {%- set scripts = lab.hosts[dict_key].scripts | default([]) -%}
+      {%- set tasks = [] -%}
+      {%- for s in scripts -%}
+      {%- set txt = lookup('file', playbook_dir ~ '/../ad/' ~ domain_name ~ '/scripts/' ~ s, errors='ignore') | string -%}
+      {%- set tn = txt | regex_findall('\\$taskName\\s*=\\s*"([^"]+)"') -%}
+      {%- set tu = txt | regex_findall('\\$user\\s*=\\s*"([^"]+)"') -%}
+      {%- if tn | length > 0 -%}
+      {%- set _ = tasks.append({'name': tn[0], 'user': (tu[0] if tu | length > 0 else '')}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{- {
+        'label': lab.hosts[dict_key].hostname | upper,
+        'vulns': lab.hosts[dict_key].vulns | default([]),
+        'vulns_vars': lab.hosts[dict_key].vulns_vars | default({}),
+        'scripts': scripts,
+        'local_groups': lab.hosts[dict_key].local_groups | default({}),
+        'tasks': tasks
+      } | to_json | b64encode -}}
+  tasks:
+    - name: Windows machine settings against the lab data
+      ansible.windows.win_powershell:
+        script: |
+          {{ ps_prelude }}
+          $d = Get-Payload '{{ win_payload }}'
+          $lbl = $d.label
+          try {
+              # ---- settings selected in the lab data (vulns list)
+              if ($d.vulns -contains 'directory') {
+                  foreach ($p in $d.vulns_vars.directory.PSObject.Properties) {
+                      $path = [string]$p.Value
+                      Check "${lbl}: folder $path" {
+                          @{ ok = (Test-Path -LiteralPath $path); detail = 'missing' }
+                      }
+                  }
+              }
+              if ($d.vulns -contains 'disable_firewall') {
+                  Check "${lbl}: Windows firewall profiles" {
+                      $on = @(Get-NetFirewallProfile | Where-Object { [string]$_.Enabled -eq 'True' } | ForEach-Object { $_.Name })
+                      @{ ok = ($on.Count -eq 0); detail = "enabled: $($on -join ' ')" }
+                  }
+              }
+              if ($d.vulns -contains 'enable_llmnr') {
+                  Check "${lbl}: LLMNR client setting" {
+                      $v = (Get-ItemProperty -Path 'HKLM:\Software\policies\Microsoft\Windows NT\DNSClient' -Name EnableMulticast -ErrorAction SilentlyContinue).EnableMulticast
+                      @{ ok = ($v -eq 1); detail = "EnableMulticast is '$v', expected 1" }
+                  }
+              }
+              if ($d.vulns -contains 'enable_nbt-ns') {
+                  Check "${lbl}: NetBIOS name service setting" {
+                      $key = 'HKLM:\SYSTEM\CurrentControlSet\services\NetBT\Parameters\Interfaces'
+                      $vals = @(Get-ChildItem $key | ForEach-Object { (Get-ItemProperty -Path $_.PSPath).NetbiosOptions })
+                      $off = @($vals | Where-Object { $_ -ne 0 })
+                      @{ ok = ($vals.Count -gt 0 -and $off.Count -eq 0); detail = "interfaces: $($vals.Count), not set to 0: $($off.Count)" }
+                  }
+              }
+              if ($d.vulns -contains 'no_ldap_signing') {
+                  Check "${lbl}: LDAP signing requirement" {
+                      $v = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LDAP' -Name LDAPServerSigningRequirements -ErrorAction SilentlyContinue).LDAPServerSigningRequirements
+                      @{ ok = ($v -eq 0); detail = "value is '$v', expected 0" }
+                  }
+              }
+              if ($d.vulns -contains 'no_ldap_channel_binding') {
+                  Check "${lbl}: LDAP channel binding requirement" {
+                      $v = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' -Name LdapEnforceChannelBindings -ErrorAction SilentlyContinue).LdapEnforceChannelBindings
+                      @{ ok = ($v -eq 0); detail = "value is '$v', expected 0" }
+                  }
+              }
+              if ($d.scripts -contains 'smb_signing_off.ps1') {
+                  Check "${lbl}: SMB signing requirement" {
+                      $c = Get-SmbServerConfiguration
+                      @{ ok = (-not $c.RequireSecuritySignature); detail = 'signing is required' }
+                  }
+              }
+
+              # ---- local groups of the lab data
+              foreach ($p in $d.local_groups.PSObject.Properties) {
+                  $grp = $p.Name
+                  $want = @($p.Value)
+                  if ($want.Count -eq 0) { continue }
+                  Check "${lbl}: local group $grp" {
+                      $lines = @(net localgroup "$grp" 2>&1 | ForEach-Object { ([string]$_).Trim() })
+                      if ($LASTEXITCODE -ne 0) { return @{ ok = $false; detail = 'group not found' } }
+                      $bad = @()
+                      foreach ($m in $want) {
+                          $sam = ($m -split '\\')[-1]
+                          $hit = @($lines | Where-Object { $_ -match ('(^|\\)' + [regex]::Escape($sam) + '$') })
+                          if ($hit.Count -eq 0) { $bad += "$m is not a member" }
+                      }
+                      Res $bad
+                  }
+              }
+
+              # ---- scheduled tasks created by the lab scripts
+              foreach ($t in @($d.tasks)) {
+                  $tn = $t.name
+                  $tu = $t.user
+                  Check "${lbl}: scheduled task $tn" {
+                      $o = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+                      if (-not $o) { return @{ ok = $false; detail = 'missing' } }
+                      $bad = @()
+                      if ([string]$o.State -eq 'Disabled') { $bad += 'disabled' }
+                      # Principal.UserId may come with or without the NetBIOS domain: compare the account name
+                      $got = [string]$o.Principal.UserId
+                      if ($tu -and ((($got -split '\\')[-1]) -ine (($tu -split '\\')[-1]))) { $bad += "runs as $got, expected $tu" }
+                      if ([string]$o.Settings.ExecutionTimeLimit -eq 'PT0S') {
+                          # no time limit: a task that keeps a session open, it must be running now
+                          if ([string]$o.State -ne 'Running') { $bad += "state is $($o.State), expected Running" }
+                      } else {
+                          # periodic task: its own exit code does not matter, only that Windows can start it
+                          $res = [int64](Get-ScheduledTaskInfo -TaskName $tn).LastTaskResult
+                          if ($res -eq 267011) { $bad += 'has never run' }
+                          if ($res -eq 2147943726) { $bad += 'wrong user name or password (0x8007052E)' }
+                          if ($res -eq 2147943785) { $bad += 'the user cannot log on as a batch job (0x80070569)' }
+                      }
+                      Res $bad
+                  }
+              }
+
+              # ---- update-dependent items: reported only
+              if ($d.scripts -contains 'cve_status.ps1') {
+                  Check "${lbl}: update-dependent items" {
+                      $f = 'C:\setup\hoad_cve_status.txt'
+                      if (-not (Test-Path -LiteralPath $f)) { return @{ info = $true; detail = 'status file not found' } }
+                      $lines = @(Get-Content -LiteralPath $f)
+                      $open = @($lines | Where-Object { $_ -match '^\[OPEN' }).Count
+                      $done = @($lines | Where-Object { $_ -match '^\[patched' }).Count
+                      $os = ($lines | Where-Object { $_ -match '^OS build' } | Select-Object -First 1)
+                      @{ info = $true; detail = "$os. Open: $open, patched: $done (see $f)" }
+                  }
+              }
+          } catch {
+              Add-R "${lbl}: machine checks" $false ('script error: ' + $_.Exception.Message)
+          }
+          ConvertTo-Json -InputObject @($HoadRes) -Compress -Depth 4
+      register: chk_win
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep the Windows machine results
+      set_fact:
+        verify_results: >-
+          {{ verify_results | default([]) +
+             (((chk_win.output | default([]) | select('string') | list | last | default('') | trim) | from_json) if (chk_win.output | default([]) | select('string') | list | last | default('') | trim).startswith('[')
+              else [{'component': (lab.hosts[dict_key].hostname | upper) ~ ': machine checks', 'ok': false,
+                     'detail': 'the check script returned no results: ' ~ (chk_win.error | default([]) | map(attribute='exception.message') | first | default(chk_win.msg | default('no output')) | string | truncate(200))}]) }}
+
+# -----------------------------------------------------------------------------------------
+# Certificate authority and web enrollment
+# -----------------------------------------------------------------------------------------
+- name: Check the certificate authority
+  hosts: adcs
+  gather_facts: false
+  vars:
+    ps_prelude: *ps_prelude
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    domain_username: "{{ domain }}\\{{ admin_user }}"
+    domain_password: "{{ lab.domains[domain].domain_password }}"
+    ansible_become: yes
+    ansible_become_method: runas
+    ansible_become_user: "{{ domain_username }}"
+    ansible_become_password: "{{ domain_password }}"
+    ca_payload: |-
+      {{- {
+        'label': lab.hosts[dict_key].hostname | upper,
+        'web': lab.domains[domain].ca_web_enrollment | default(false)
+      } | to_json | b64encode -}}
+  tasks:
+    - name: Certificate authority and web enrollment
+      ansible.windows.win_powershell:
+        script: |
+          {{ ps_prelude }}
+          $d = Get-Payload '{{ ca_payload }}'
+          $lbl = $d.label
+          # Extended protection (EPA) of CertSrv: the closest <location> that sets it wins, and
+          # the IIS default is None. The file is read as XML, no IIS module needed.
+          function Get-Epa([string]$file) {
+              $xml = New-Object System.Xml.XmlDocument
+              $xml.Load($file)
+              foreach ($path in 'Default Web Site/CertSrv', 'Default Web Site', '') {
+                  $nodes = @($xml.SelectNodes('/configuration/location') | Where-Object { $_.GetAttribute('path') -ieq $path })
+                  if ($path -eq '') { $nodes += $xml.DocumentElement }
+                  foreach ($n in $nodes) {
+                      $e = $n.SelectSingleNode('system.webServer/security/authentication/windowsAuthentication/extendedProtection')
+                      if ($e -and $e.GetAttribute('tokenChecking')) { return $e.GetAttribute('tokenChecking') }
+                  }
+              }
+              'None'
+          }
+          try {
+              Check "${lbl}: certificate authority service" {
+                  $s = Get-Service -Name CertSvc -ErrorAction SilentlyContinue
+                  if (-not $s) { return @{ ok = $false; detail = 'service not installed' } }
+                  @{ ok = ([string]$s.Status -eq 'Running'); detail = "service is $($s.Status)" }
+              }
+              Check "${lbl}: certificate authority type" {
+                  $k = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -ErrorAction Stop | Select-Object -First 1
+                  $t = (Get-ItemProperty -Path $k.PSPath).CAType
+                  @{ ok = ($t -eq 0); detail = "CA type is $t, expected 0 (enterprise root)" }
+              }
+              if ($d.web) {
+                  Check "${lbl}: certificate web enrollment (no credentials)" {
+                      $code = 0
+                      try {
+                          $r = Invoke-WebRequest -Uri 'http://localhost/certsrv/' -UseBasicParsing -TimeoutSec 30
+                          $code = [int]$r.StatusCode
+                      } catch [System.Net.WebException] {
+                          if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } else { throw }
+                      }
+                      @{ ok = ($code -eq 401); detail = "answered $code, expected 401" }
+                  }
+                  Check "${lbl}: certificate web enrollment without extended protection" {
+                      $conf = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
+                      @{ ok = ((Get-Epa $conf) -eq 'None'); detail = "tokenChecking is $(Get-Epa $conf), expected None" }
+                  }
+              }
+          } catch {
+              Add-R "${lbl}: certificate authority checks" $false ('script error: ' + $_.Exception.Message)
+          }
+          ConvertTo-Json -InputObject @($HoadRes) -Compress -Depth 4
+      register: chk_ca
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep the certificate authority results
+      set_fact:
+        verify_results: >-
+          {{ verify_results | default([]) +
+             (((chk_ca.output | default([]) | select('string') | list | last | default('') | trim) | from_json) if (chk_ca.output | default([]) | select('string') | list | last | default('') | trim).startswith('[')
+              else [{'component': (lab.hosts[dict_key].hostname | upper) ~ ': certificate authority checks', 'ok': false,
+                     'detail': 'the check script returned no results: ' ~ (chk_ca.error | default([]) | map(attribute='exception.message') | first | default(chk_ca.msg | default('no output')) | string | truncate(200))}]) }}
+
+# -----------------------------------------------------------------------------------------
+# SQL Server
+# -----------------------------------------------------------------------------------------
+- name: Check SQL Server
+  hosts: mssql
+  gather_facts: false
+  vars:
+    ps_prelude: *ps_prelude
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    dom: "{{ lab.domains[domain] }}"
+    sql: "{{ lab.hosts[dict_key].mssql | default({}) }}"
+    # The SQL service account queries its own server, as the GOAD installer does
+    ansible_become: yes
+    ansible_become_method: runas
+    ansible_become_user: "{{ dom.netbios_name }}\\{{ sql.svcaccount | default(admin_user) }}"
+    ansible_become_password: "{{ dom.users[sql.svcaccount].password if sql.svcaccount is defined else dom.domain_password }}"
+    sql_payload: |-
+      {{- {
+        'label': lab.hosts[dict_key].hostname | upper,
+        'netbios': dom.netbios_name,
+        'svcaccount': sql.svcaccount | default(''),
+        'sysadmins': sql.sysadmins | default([]),
+        'impersonate': sql.executeaslogin | default({}),
+        'sa_enabled': sql.sa_password is defined
+      } | to_json | b64encode -}}
+  tasks:
+    - name: SQL Server against the lab data
+      ansible.windows.win_powershell:
+        script: |
+          {{ ps_prelude }}
+          $d = Get-Payload '{{ sql_payload }}'
+          $lbl = $d.label
+          # One query, one line per row with the columns separated by | (separate columns, not
+          # concatenated: the catalog views mix collations); -b makes SQL errors fail
+          function Invoke-Sql([string]$q) {
+              $out = & sqlcmd -S '127.0.0.1,1433' -E -b -h -1 -W -s '|' -Q "SET NOCOUNT ON; $q" 2>&1
+              if ($LASTEXITCODE -ne 0) { throw 'sqlcmd failed to run the query' }
+              @($out | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+          }
+          try {
+              Check "${lbl}: SQL Server service" {
+                  $s = @(Get-Service | Where-Object { $_.Name -like 'MSSQL$*' -or $_.Name -eq 'MSSQLSERVER' })
+                  if ($s.Count -eq 0) { return @{ ok = $false; detail = 'service not installed' } }
+                  $run = @($s | Where-Object { [string]$_.Status -eq 'Running' })
+                  @{ ok = ($run.Count -gt 0); detail = 'service is not running' }
+              }
+              Check "${lbl}: SQL Server TCP 1433" {
+                  $l = @(Get-NetTCPConnection -LocalPort 1433 -State Listen -ErrorAction SilentlyContinue)
+                  @{ ok = ($l.Count -gt 0); detail = 'nothing listens on 1433' }
+              }
+              Check "${lbl}: SQL Server service account" {
+                  $s = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -like 'MSSQL$*' -or $_.Name -eq 'MSSQLSERVER' })
+                  if ($s.Count -eq 0) { return @{ ok = $false; detail = 'service not installed' } }
+                  $hit = @($s | Where-Object { $_.StartName -like "*$($d.svcaccount)*" })
+                  @{ ok = ($hit.Count -gt 0); detail = "runs as $($s[0].StartName), expected $($d.svcaccount)" }
+              }
+              Check "${lbl}: SQL Server sysadmin members" {
+                  $rows = Invoke-Sql "SELECT m.name FROM sys.server_role_members r JOIN sys.server_principals p ON r.role_principal_id=p.principal_id JOIN sys.server_principals m ON r.member_principal_id=m.principal_id WHERE p.name='sysadmin'"
+                  $bad = @()
+                  foreach ($a in @($d.sysadmins)) {
+                      if (@($rows | Where-Object { $_ -ieq $a }).Count -eq 0) { $bad += "$a is not sysadmin" }
+                  }
+                  Res $bad
+              }
+              foreach ($p in $d.impersonate.PSObject.Properties) {
+                  $who = $p.Name
+                  $target = [string]$p.Value
+                  Check "${lbl}: SQL Server impersonation right of $who" {
+                      $rows = Invoke-Sql "SELECT g.name, t.name, pe.state_desc FROM sys.server_permissions pe JOIN sys.server_principals g ON pe.grantee_principal_id=g.principal_id JOIN sys.server_principals t ON pe.major_id=t.principal_id WHERE pe.class=101 AND pe.permission_name='IMPERSONATE'"
+                      $hit = @($rows | Where-Object { $_ -ieq "$who|$target|GRANT" })
+                      @{ ok = ($hit.Count -gt 0); detail = "no grant on $target" }
+                  }
+              }
+              if ($d.sa_enabled) {
+                  Check "${lbl}: SQL Server mixed mode and sa account" {
+                      $rows = Invoke-Sql "SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS int), (SELECT is_disabled FROM sys.server_principals WHERE name='sa')"
+                      $f = ($rows | Select-Object -First 1) -split '\|'
+                      $bad = @()
+                      if ($f[0] -ne '0') { $bad += 'Windows authentication only' }
+                      if ($f[1] -ne '0') { $bad += 'sa disabled' }
+                      Res $bad
+                  }
+              }
+          } catch {
+              Add-R "${lbl}: SQL Server checks" $false ('script error: ' + $_.Exception.Message)
+          }
+          ConvertTo-Json -InputObject @($HoadRes) -Compress -Depth 4
+      register: chk_sql
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep the SQL Server results
+      set_fact:
+        verify_results: >-
+          {{ verify_results | default([]) +
+             (((chk_sql.output | default([]) | select('string') | list | last | default('') | trim) | from_json) if (chk_sql.output | default([]) | select('string') | list | last | default('') | trim).startswith('[')
+              else [{'component': (lab.hosts[dict_key].hostname | upper) ~ ': SQL Server checks', 'ok': false,
+                     'detail': 'the check script returned no results: ' ~ (chk_sql.error | default([]) | map(attribute='exception.message') | first | default(chk_sql.msg | default('no output')) | string | truncate(200))}]) }}
+
+# -----------------------------------------------------------------------------------------
+# Mint Git on CONTROLROOM
+# -----------------------------------------------------------------------------------------
+- name: Check Mint Git
+  hosts: srv01
+  gather_facts: false
+  vars_files:
+    - "../extensions/hoad-web/data/config.json"
+  vars:
+    ps_prelude: *ps_prelude
+    git: "{{ lab_extension.hoad_web.mintgit }}"
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    domain_username: "{{ domain }}\\{{ admin_user }}"
+    domain_password: "{{ lab.domains[domain].domain_password }}"
+    ansible_become: yes
+    ansible_become_method: runas
+    ansible_become_user: "{{ domain_username }}"
+    ansible_become_password: "{{ domain_password }}"
+    git_payload: |-
+      {{- {
+        'label': lab.hosts[dict_key].hostname | upper,
+        'netbios': lab.domains[domain].netbios_name,
+        'account': git.service_account,
+        'dir': git.install_dir,
+        'port': git.http_port,
+        'version': git.gitea_version,
+        'admin': git.admin_user,
+        'admin_password': git.admin_password,
+        'organisation': git.organisation,
+        'secret': lab.domains[domain].users['it.support'].password,
+        'installer': git.git_installer
+      } | to_json | b64encode -}}
+  tasks:
+    - name: Mint Git against the extension data
+      ansible.windows.win_powershell:
+        script: |
+          {{ ps_prelude }}
+          $d = Get-Payload '{{ git_payload }}'
+          $lbl = $d.label
+          $ini = Join-Path $d.dir 'custom\conf\app.ini'
+          try {
+              Check "${lbl}: Mint Git service" {
+                  $s = Get-CimInstance Win32_Service -Filter "Name='gitea'"
+                  if (-not $s) { return @{ ok = $false; detail = 'service not installed' } }
+                  $bad = @()
+                  if ($s.State -ne 'Running') { $bad += "state is $($s.State)" }
+                  if ($s.StartMode -ne 'Auto') { $bad += "start mode is $($s.StartMode)" }
+                  if ($s.StartName -notlike "*$($d.account)*") { $bad += "runs as $($s.StartName), expected $($d.account)" }
+                  Res $bad
+              }
+              Check "${lbl}: Mint Git version" {
+                  $r = Invoke-RestMethod -Uri "http://localhost:$($d.port)/api/v1/version" -UseBasicParsing -TimeoutSec 30
+                  @{ ok = ([string]$r.version).StartsWith($d.version); detail = "running $($r.version), expected $($d.version)" }
+              }
+              Check "${lbl}: Mint Git open registration" {
+                  if (-not (Test-Path -LiteralPath $ini)) { return @{ ok = $false; detail = 'app.ini not found' } }
+                  $txt = Get-Content -LiteralPath $ini -Raw
+                  @{ ok = ($txt -match '(?im)^\s*DISABLE_REGISTRATION\s*=\s*false\s*$'); detail = 'registration is not open' }
+              }
+              Check "${lbl}: Mint Git web page" {
+                  $r = Invoke-WebRequest -Uri "http://localhost:$($d.port)/" -UseBasicParsing -TimeoutSec 30
+                  @{ ok = ([int]$r.StatusCode -eq 200); detail = "answered $($r.StatusCode)" }
+              }
+              # public API instead of "gitea admin user list": the CLI would open the
+              # database as another user and could leave files behind in the data folder
+              Check "${lbl}: Mint Git administrator account" {
+                  $r = Invoke-RestMethod -Uri "http://localhost:$($d.port)/api/v1/users/$($d.admin)" -UseBasicParsing -TimeoutSec 30
+                  @{ ok = ([string]$r.login -eq $d.admin); detail = 'administrator account not found' }
+              }
+              # The organisation is only visible to signed-in users, so this reads as the administrator
+              Check "${lbl}: Mint Git repository content" {
+                  $basic = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("$($d.admin):$($d.admin_password)"))
+                  $h = @{ Authorization = "Basic $basic" }
+                  $repo = "http://localhost:$($d.port)/api/v1/repos/$($d.organisation)/printroom-scripts"
+                  $file = 'deploy/map-drives.ps1'
+                  $log = Invoke-RestMethod -Uri "$repo/commits?path=$file&limit=50" -Headers $h -UseBasicParsing -TimeoutSec 30
+                  $log = @($log)
+                  $text = {
+                      param([string]$ref)
+                      $c = Invoke-RestMethod -Uri "$repo/contents/${file}?ref=$ref" -Headers $h -UseBasicParsing -TimeoutSec 30
+                      [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$c.content))
+                  }
+                  $bad = @()
+                  if ($log.Count -lt 2) { $bad += "$($log.Count) commits, expected at least 2" }
+                  if (-not (& $text $log[-1].sha).Contains($d.secret)) { $bad += 'the first version differs from the lab data' }
+                  if ((& $text $log[0].sha).Contains($d.secret)) { $bad += 'the last version still has the first content' }
+                  Res $bad
+              }
+              Check "${lbl}: Git for Windows" {
+                  @{ ok = (Test-Path -LiteralPath 'C:\Program Files\Git\cmd\git.exe'); detail = 'git.exe missing' }
+              }
+          } catch {
+              Add-R "${lbl}: Mint Git checks" $false ('script error: ' + $_.Exception.Message)
+          }
+          ConvertTo-Json -InputObject @($HoadRes) -Compress -Depth 4
+      register: chk_git
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Keep the Mint Git results
+      set_fact:
+        verify_results: >-
+          {{ verify_results | default([]) +
+             (((chk_git.output | default([]) | select('string') | list | last | default('') | trim) | from_json) if (chk_git.output | default([]) | select('string') | list | last | default('') | trim).startswith('[')
+              else [{'component': (lab.hosts[dict_key].hostname | upper) ~ ': Mint Git checks', 'ok': false,
+                     'detail': 'the check script returned no results: ' ~ (chk_git.error | default([]) | map(attribute='exception.message') | first | default(chk_git.msg | default('no output')) | string | truncate(200))}]) }}
+
+# -----------------------------------------------------------------------------------------
+# LOBBY (Linux: Debian 12 or Ubuntu 24.04)
+# -----------------------------------------------------------------------------------------
+- name: Check LOBBY
+  hosts: lx01
+  become: yes
+  gather_facts: false
+  vars_files:
+    - "../extensions/hoad-web/data/config.json"
+  vars:
+    lbl: "{{ lab.hosts[dict_key].hostname | upper }}"
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    web: "{{ lab_extension.hoad_web.schooltrip }}"
+    ssh_groups: "{{ lab.hosts[dict_key].local_groups.ssh | default([]) }}"
+    sudo_groups: "{{ lab.hosts[dict_key].local_groups.sudoers | default([]) }}"
+    # A domain user that belongs to the first group allowed to log in, used to test name resolution
+    probe_user: |-
+      {%- set o = namespace(name='') -%}
+      {%- if ssh_groups | length > 0 -%}
+      {%- for k, v in lab.domains[domain].users.items() -%}
+      {%- if o.name == '' and ssh_groups[0] in v.groups -%}{%- set o.name = k -%}{%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{- o.name -}}
+    sudoers_line: '^%{{ web.debug_group }}\s+ALL=\(schooltrip\)\s+NOPASSWD:\s*/opt/node/bin/node\s*$'
+    cron_line: '^\*/2 \* \* \* \* root {{ web.app_dir }}/scripts/purge-badges\.sh'
+  tasks:
+    - name: Domain membership
+      ansible.builtin.command: realm list
+      register: lx_realm
+      changed_when: false
+      failed_when: false
+
+    - name: Domain user name resolution
+      ansible.builtin.shell: "getent passwd {{ probe_user }} || getent passwd {{ probe_user }}@{{ domain }}"
+      register: lx_probe
+      changed_when: false
+      failed_when: false
+      when: probe_user | length > 0
+
+    - name: Global sudo rules from the lab data
+      ansible.builtin.command: "grep -E '^%{{ item }}[[:space:]]+ALL=\\(ALL\\)[[:space:]]+NOPASSWD:ALL' /etc/sudoers"
+      register: lx_sudo_groups
+      changed_when: false
+      failed_when: false
+      loop: "{{ sudo_groups }}"
+
+    - name: Services
+      ansible.builtin.command: "systemctl is-active {{ item }}"
+      register: lx_services
+      changed_when: false
+      failed_when: false
+      loop: [sssd, schooltrip, nginx, cron]
+
+    - name: Node.js version
+      ansible.builtin.command: /opt/node/bin/node --version
+      register: lx_node
+      changed_when: false
+      failed_when: false
+
+    - name: Portal through nginx with the portal host name
+      ansible.builtin.uri:
+        url: "http://127.0.0.1/"
+        headers:
+          Host: "{{ item }}"
+        follow_redirects: none
+        status_code: [200]
+        timeout: 20
+      register: lx_http
+      changed_when: false
+      failed_when: false
+      loop: "{{ web.server_names }}"
+
+    - name: Sudo rule of the debug group
+      ansible.builtin.command: cat /etc/sudoers.d/schooltrip-debug
+      register: lx_sudoers
+      changed_when: false
+      failed_when: false
+
+    - name: Sudo rule syntax
+      ansible.builtin.command: visudo -cf /etc/sudoers.d/schooltrip-debug
+      register: lx_visudo
+      changed_when: false
+      failed_when: false
+
+    - name: Cron job of root
+      ansible.builtin.command: cat /etc/cron.d/schooltrip-purge
+      register: lx_cron
+      changed_when: false
+      failed_when: false
+
+    - name: Script run by the cron job
+      ansible.builtin.stat:
+        path: "{{ web.app_dir }}/scripts/purge-badges.sh"
+      register: lx_script
+
+    - name: LLMNR setting of systemd-resolved
+      ansible.builtin.command: resolvectl llmnr
+      register: lx_llmnr
+      changed_when: false
+      failed_when: false
+
+    - name: mDNS setting of systemd-resolved
+      ansible.builtin.command: resolvectl mdns
+      register: lx_mdns
+      changed_when: false
+      failed_when: false
+
+    - name: Listeners on the LLMNR port
+      ansible.builtin.shell: "ss -H -lntu | awk '{print $5}' | grep -E ':5355$' || true"
+      register: lx_5355
+      changed_when: false
+      failed_when: false
+
+    - name: Keep the LOBBY results
+      ansible.builtin.set_fact:
+        verify_results: "{{ verify_results | default([]) + lx_results }}"
+      vars:
+        svc: "{{ dict(lx_services.results | map(attribute='item') | zip(lx_services.results | map(attribute='stdout') | map('trim'))) }}"
+        realm_out: "{{ lx_realm.stdout | default('') }}"
+        lx_results:
+          - component: "{{ lbl }}: joined to the domain"
+            ok: "{{ (lx_realm.rc | default(1)) == 0 and (domain | lower) in (realm_out | lower) and 'kerberos-member' in realm_out }}"
+            detail: "{{ 'not listed by realm' if (lx_realm.rc | default(1)) != 0 else 'domain ' ~ domain ~ ' not joined' }}"
+          - component: "{{ lbl }}: SSSD service"
+            ok: "{{ svc['sssd'] == 'active' }}"
+            detail: "state is {{ svc['sssd'] | default('unknown') }}"
+          - component: "{{ lbl }}: domain user name resolution"
+            ok: "{{ probe_user | length > 0 and (lx_probe.rc | default(1)) == 0 }}"
+            detail: "{{ ('no user to test in the lab data') if probe_user | length == 0 else 'cannot resolve ' ~ probe_user }}"
+          - component: "{{ lbl }}: login allowed for domain groups {{ ssh_groups | join(' ') }}"
+            ok: "{{ ssh_groups | map('lower') | select('in', realm_out | lower) | list | length == ssh_groups | length }}"
+            detail: "a group is not in the permitted list of realm"
+          - component: "{{ lbl }}: sudo groups from the lab data"
+            ok: "{{ (lx_sudo_groups.results | default([]) | rejectattr('rc', 'equalto', 0) | list | length) == 0 }}"
+            detail: "a sudoers entry is missing"
+          - component: "{{ lbl }}: School Trip portal service"
+            ok: "{{ svc['schooltrip'] == 'active' }}"
+            detail: "state is {{ svc['schooltrip'] | default('unknown') }}"
+          - component: "{{ lbl }}: Node.js version"
+            ok: "{{ (lx_node.rc | default(1)) == 0 and (lx_node.stdout | default('') | trim) == 'v' ~ web.node_version }}"
+            detail: "found '{{ lx_node.stdout | default('') | trim }}', expected v{{ web.node_version }}"
+          - component: "{{ lbl }}: nginx service"
+            ok: "{{ svc['nginx'] == 'active' }}"
+            detail: "state is {{ svc['nginx'] | default('unknown') }}"
+          - component: "{{ lbl }}: portal answers 200 through nginx"
+            ok: "{{ lx_http.results | default([]) | selectattr('status', 'equalto', 200) | list | length == web.server_names | length }}"
+            detail: "{{ lx_http.results | default([]) | map(attribute='item') | zip(lx_http.results | default([]) | map(attribute='status')) | map('join', ' -> ') | join(', ') }}"
+          - component: "{{ lbl }}: sudo rule for group {{ web.debug_group }}"
+            ok: "{{ (lx_sudoers.rc | default(1)) == 0 and (lx_sudoers.stdout | default('')) is search('(?m)' ~ sudoers_line) and (lx_visudo.rc | default(1)) == 0 }}"
+            detail: "rule missing, different or invalid"
+          - component: "{{ lbl }}: cron service"
+            ok: "{{ svc['cron'] == 'active' }}"
+            detail: "state is {{ svc['cron'] | default('unknown') }}"
+          - component: "{{ lbl }}: root cron job"
+            ok: "{{ (lx_cron.rc | default(1)) == 0 and (lx_cron.stdout | default('')) is search('(?m)' ~ cron_line) }}"
+            detail: "job missing or different"
+          - component: "{{ lbl }}: script run by the cron job"
+            ok: "{{ lx_script.stat.exists | default(false) and lx_script.stat.pw_name == 'schooltrip' and lx_script.stat.wusr }}"
+            detail: "script missing, or not owned and writable by schooltrip"
+          - component: "{{ lbl }}: LLMNR and mDNS off in systemd-resolved"
+            ok: "{{ (lx_llmnr.rc | default(1)) == 0 and (lx_mdns.rc | default(1)) == 0 and not ((lx_llmnr.stdout ~ ' ' ~ lx_mdns.stdout) is search('(?mi):\\s*(yes|resolve)\\s*$')) and (lx_5355.stdout | default('') | trim) == '' }}"
+            detail: "{{ 'resolvectl not available' if (lx_llmnr.rc | default(1)) != 0 else 'multicast name resolution is on or port 5355 is open' }}"
+
+# -----------------------------------------------------------------------------------------
+# Mark the machines that finished every check, then print the table
+# -----------------------------------------------------------------------------------------
+- name: Mark the machines that finished
+  hosts: domain:linux_domain
+  gather_facts: false
+  tasks:
+    - name: Finished
+      ansible.builtin.set_fact:
+        verify_done: true
+
+- name: HOAD verification report
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    expected: "{{ (groups['domain'] | default([])) + (groups['linux_domain'] | default([])) }}"
+    all_rows: "{{ expected | map('extract', hostvars, 'verify_results') | select('defined') | flatten }}"
+    fail_rows: "{{ all_rows | rejectattr('ok') | list | length }}"
+    info_rows: "{{ all_rows | selectattr('info', 'defined') | selectattr('info') | list | length }}"
+    finished: "{{ expected | map('extract', hostvars, 'verify_done') | select('defined') | list | length }}"
+    unfinished: "{{ (expected | length) - (finished | int) }}"
+    report_text: |-
+      {%- set out = [] -%}
+      {%- set _ = out.append('%-8s %-70s %s' | format('HOST', 'COMPONENT', 'RESULT')) -%}
+      {%- for h in expected -%}
+      {%- if hostvars[h].verify_done is defined -%}
+      {%- for r in hostvars[h].verify_results | default([]) -%}
+      {%- set st = 'INFO' if (r.info | default(false)) else ('OK' if r.ok else 'FAIL') -%}
+      {%- set _ = out.append('%-8s %-70s %s' | format(h, r.component, st)) -%}
+      {%- if st != 'OK' and (r.detail | default('') | length) > 0 -%}
+      {%- set _ = out.append('         -> ' ~ r.detail) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- else -%}
+      {%- set _ = out.append('%-8s %-70s %s' | format(h, 'host checks', 'FAIL')) -%}
+      {%- set _ = out.append('         -> host not reachable, or its checks did not finish') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{- out | join('~~~~') -}}
+  tasks:
+    - name: Result table
+      ansible.builtin.debug:
+        msg: "{{ report_text.split('~~~~') }}"
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: >-
+          {{ all_rows | length }} checks on {{ finished }} of {{ expected | length }} machines:
+          {{ (all_rows | length) - (fail_rows | int) }} OK (of which {{ info_rows }} informational), {{ fail_rows }} FAIL
+
+    - name: Stop with an error when something failed
+      ansible.builtin.fail:
+        msg: "Verification failed: {{ fail_rows }} checks failed and {{ unfinished }} machines did not finish"
+      when: (fail_rows | int) > 0 or (unfinished | int) > 0

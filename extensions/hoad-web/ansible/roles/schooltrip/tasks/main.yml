@@ -1,0 +1,202 @@
+---
+# School Trip Visits portal on LOBBY (Debian 12 and Ubuntu 24.04)
+# Next.js 15.2.2 on Node.js (official build), behind nginx on port 80.
+
+- name: Install packages
+  apt:
+    name:
+      - nginx
+      - xz-utils
+      - cron
+      - acl
+      - ca-certificates
+    state: present
+    update_cache: yes
+
+- name: Create the service user
+  user:
+    name: schooltrip
+    system: yes
+    home: "{{ web.app_dir }}"
+    create_home: no
+    shell: /bin/bash
+
+- name: Create the application folders
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: schooltrip
+    group: schooltrip
+    mode: "0755"
+  loop:
+    - "{{ web.app_dir }}"
+    - "{{ web.app_dir }}/app"
+    - "{{ web.app_dir }}/scripts"
+    - "{{ web.app_dir }}/badges"
+
+# --- Node.js from nodejs.org, pinned and checked -------------------------------
+
+- name: Download Node.js {{ web.node_version }}
+  get_url:
+    url: "https://nodejs.org/dist/v{{ web.node_version }}/node-v{{ web.node_version }}-linux-x64.tar.xz"
+    dest: "/opt/node-v{{ web.node_version }}-linux-x64.tar.xz"
+    checksum: "sha256:{{ web.node_sha256 }}"
+    mode: "0644"
+
+- name: Extract Node.js
+  unarchive:
+    src: "/opt/node-v{{ web.node_version }}-linux-x64.tar.xz"
+    dest: /opt
+    remote_src: yes
+    creates: "/opt/node-v{{ web.node_version }}-linux-x64/bin/node"
+
+- name: Link /opt/node to the pinned version
+  file:
+    src: "/opt/node-v{{ web.node_version }}-linux-x64"
+    dest: /opt/node
+    state: link
+
+# --- Application --------------------------------------------------------------
+
+- name: Copy the portal source
+  copy:
+    src: "{{ playbook_dir }}/../files/schooltrip/"
+    dest: "{{ web.app_dir }}/app/"
+    owner: schooltrip
+    group: schooltrip
+  register: portal_source
+  notify: restart schooltrip
+
+- name: Look for an existing portal configuration
+  stat:
+    path: "{{ web.app_dir }}/app/.env.production"
+  register: portal_env
+
+- name: Read the existing portal configuration
+  slurp:
+    src: "{{ web.app_dir }}/app/.env.production"
+  register: portal_env_raw
+  when: portal_env.stat.exists
+
+- name: Keep the session secret between runs
+  set_fact:
+    session_secret: >-
+      {{ (portal_env_raw.content | b64decode | regex_search('SESSION_SECRET=[A-Za-z0-9]+') | replace('SESSION_SECRET=', ''))
+         if (portal_env.stat.exists and 'SESSION_SECRET=' in (portal_env_raw.content | b64decode))
+         else lookup('password', '/dev/null chars=ascii_letters,digits length=48') }}
+
+- name: Write the portal configuration
+  template:
+    src: env.production.j2
+    dest: "{{ web.app_dir }}/app/.env.production"
+    owner: schooltrip
+    group: schooltrip
+    mode: "0640"
+  notify: restart schooltrip
+
+- name: Check for a previous build
+  stat:
+    path: "{{ web.app_dir }}/app/.next/BUILD_ID"
+  register: portal_build
+
+# runuser from root instead of become_user: some templates (Ludus Debian, Ubuntu cloud images) only
+# allow sudo to root, so "sudo -u schooltrip" fails with "Missing sudo password"
+- name: Install the dependencies (npm ci)
+  command: runuser -u schooltrip -- /opt/node/bin/npm ci --no-audit --no-fund
+  args:
+    chdir: "{{ web.app_dir }}/app"
+  environment:
+    PATH: "/opt/node/bin:{{ ansible_env.PATH }}"
+    HOME: "{{ web.app_dir }}"
+    NEXT_TELEMETRY_DISABLED: "1"
+  when: portal_source.changed or not portal_build.stat.exists
+
+- name: Build the portal (next build)
+  command: runuser -u schooltrip -- /opt/node/bin/npm run build
+  args:
+    chdir: "{{ web.app_dir }}/app"
+  environment:
+    PATH: "/opt/node/bin:{{ ansible_env.PATH }}"
+    HOME: "{{ web.app_dir }}"
+    NEXT_TELEMETRY_DISABLED: "1"
+    NODE_OPTIONS: "--max-old-space-size=1536"
+  when: portal_source.changed or not portal_build.stat.exists
+  notify: restart schooltrip
+
+- name: Install the systemd unit
+  template:
+    src: schooltrip.service.j2
+    dest: /etc/systemd/system/schooltrip.service
+    mode: "0644"
+  notify: restart schooltrip
+
+- name: Start the portal
+  systemd:
+    name: schooltrip
+    enabled: yes
+    state: started
+    daemon_reload: yes
+
+# --- nginx --------------------------------------------------------------------
+
+- name: Configure nginx
+  template:
+    src: nginx-schooltrip.conf.j2
+    dest: /etc/nginx/sites-available/schooltrip
+    mode: "0644"
+  notify: restart nginx
+
+- name: Enable the portal site
+  file:
+    src: /etc/nginx/sites-available/schooltrip
+    dest: /etc/nginx/sites-enabled/schooltrip
+    state: link
+  notify: restart nginx
+
+- name: Disable the default site
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: restart nginx
+
+- name: Start nginx
+  systemd:
+    name: nginx
+    enabled: yes
+    state: started
+
+# --- Housekeeping job (badge purge) -------------------------------------------
+
+- name: Badge purge script (owned by the portal user)
+  template:
+    src: purge-badges.sh.j2
+    dest: "{{ web.app_dir }}/scripts/purge-badges.sh"
+    owner: schooltrip
+    group: schooltrip
+    mode: "0775"
+    force: no
+
+- name: Run the badge purge every two minutes
+  copy:
+    dest: /etc/cron.d/schooltrip-purge
+    content: |
+      # School Trip Visits: purge expired visitor badges
+      */2 * * * * root {{ web.app_dir }}/scripts/purge-badges.sh >/dev/null 2>&1
+    mode: "0644"
+
+# --- IT can debug the portal as its service user ------------------------------
+
+- name: Let the IT group run Node.js as the portal user
+  copy:
+    dest: /etc/sudoers.d/schooltrip-debug
+    content: |
+      # School Trip Visits: IT support debugs the portal with the same user as the service
+      %{{ web.debug_group }} ALL=(schooltrip) NOPASSWD: /opt/node/bin/node
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Start cron
+  systemd:
+    name: cron
+    enabled: yes
+    state: started

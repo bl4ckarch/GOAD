@@ -1,0 +1,10 @@
+# Map the print room shares on the operator consoles
+# Run once per console after a reinstall.
+# TODO: stop using my account here, ask security for a service account
+
+$user = "MINT\it.support"
+$pass = ConvertTo-SecureString "{{ it_support_password }}" -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential($user, $pass)
+
+New-PSDrive -Name "P" -PSProvider FileSystem -Root "\\printroom.mint.local\NETLOGON" -Credential $cred -Persist
+Write-Host "Print room drives mapped."

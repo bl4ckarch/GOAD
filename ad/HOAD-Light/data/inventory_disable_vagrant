@@ -1,0 +1,34 @@
+[default]
+; Note: ansible_host *MUST* be an IPv4 address or setting things like DNS
+; servers will break.
+; ------------------------------------------------
+; mint.local
+; ------------------------------------------------
+dc01 ansible_host={{ip_range}}.10 dns_domain=dc01 dict_key=dc01 ansible_user=administrator@mint.local ansible_password=r0b1YS-sDenAm_u8eROl
+srv01 ansible_host={{ip_range}}.21 dns_domain=dc01 dict_key=srv01 ansible_user=administrator@mint.local ansible_password=r0b1YS-sDenAm_u8eROl
+{% if provider_name in ['virtualbox', 'vmware', 'vmware_esxi'] %}
+; no domain user has root access on LOBBY, so the vagrant user is used to disable itself
+lx01 ansible_host={{ip_range}}.31 dict_key=lx01 ansible_connection=ssh ansible_port=22 ansible_ssh_common_args='-o StrictHostKeyChecking=no' ansible_user=vagrant ansible_password=vagrant
+{% endif %}
+
+[all:vars]
+; domain_name : folder inside ad/
+domain_name=HOAD-Light
+
+; winrm connection (windows)
+ansible_winrm_transport=ntlm
+ansible_user=notused
+ansible_password=notused
+ansible_connection=winrm
+ansible_winrm_server_cert_validation=ignore
+ansible_winrm_operation_timeout_sec=400
+ansible_winrm_read_timeout_sec=500
+
+[domain]
+dc01
+srv01
+{% if provider_name in ['virtualbox', 'vmware', 'vmware_esxi'] %}
+
+[linux_domain]
+lx01
+{% endif %}

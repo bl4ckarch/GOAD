@@ -1,0 +1,19 @@
+{
+  "name": "schooltrip",
+  "version": "2026.12.4",
+  "private": true,
+  "description": "School Trip Visits portal for The Mint (HOAD training lab, fictional)",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "ldapts": "8.2.0",
+    "next": "15.2.2",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  }
+}

@@ -1,0 +1,351 @@
+{
+    "lab": {
+        "hosts": {
+            "dc01": {
+                "hostname": "printroom",
+                "type": "dc",
+                "local_admin_password": "r0b1YS-sDenAm_u8eROl",
+                "domain": "mint.local",
+                "path": "DC=mint,DC=local",
+                "local_groups": {
+                    "Administrators": [
+                        "mint\\it.admin"
+                    ],
+                    "Remote Desktop Users": [
+                        "mint\\IT"
+                    ]
+                },
+                "scripts": [
+                    "asrep_roasting.ps1",
+                    "constrained_delegation.ps1",
+                    "legacy_kerberos.ps1",
+                    "cve_status.ps1"
+                ],
+                "vulns": [
+                    "disable_firewall",
+                    "directory",
+                    "files",
+                    "adcs_templates",
+                    "enable_llmnr",
+                    "enable_nbt-ns",
+                    "no_ldap_signing",
+                    "no_ldap_channel_binding"
+                ],
+                "vulns_vars": {
+                    "directory": {
+                        "setup": "c:\\setup"
+                    },
+                    "files": {
+                        "templates": {
+                            "src": "dc01/templates/",
+                            "dest": "C:\\setup\\"
+                        }
+                    },
+                    "adcs_templates": {
+                        "Mask": {
+                            "template_name": "Mask",
+                            "template_file": "C:\\setup\\Mask.json"
+                        },
+                        "RedJumpsuit": {
+                            "template_name": "RedJumpsuit",
+                            "template_file": "C:\\setup\\RedJumpsuit.json"
+                        }
+                    }
+                }
+            },
+            "srv01": {
+                "hostname": "controlroom",
+                "type": "server",
+                "local_admin_password": "U5SOLG-zlSfrj_Tn97ow",
+                "domain": "mint.local",
+                "path": "DC=mint,DC=local",
+                "use_laps": true,
+                "local_groups": {
+                    "Administrators": [
+                        "mint\\it.admin"
+                    ],
+                    "Remote Desktop Users": [
+                        "mint\\IT",
+                        "mint\\Management"
+                    ]
+                },
+                "scripts": [
+                    "smb_signing_off.ps1",
+                    "visitor_bot.ps1",
+                    "director_session.ps1",
+                    "cve_status.ps1"
+                ],
+                "vulns": [
+                    "disable_firewall",
+                    "directory",
+                    "enable_llmnr",
+                    "enable_nbt-ns"
+                ],
+                "vulns_vars": {
+                    "directory": {
+                        "setup": "c:\\setup"
+                    }
+                },
+                "mssql": {
+                    "sa_password": "kQt7DE-I3vPAU_ldlWDA",
+                    "svcaccount": "svc_payroll",
+                    "sysadmins": [
+                        "MINT\\svc_payroll"
+                    ],
+                    "executeaslogin": {
+                        "MINT\\hr.clerk": "MINT\\svc_payroll"
+                    },
+                    "executeasuser": {},
+                    "linked_servers": {}
+                }
+            },
+            "lx01": {
+                "hostname": "lobby",
+                "type": "server",
+                "os": "linux",
+                "local_admin_password": "NrNigE-GG54aU_Yyba8f",
+                "domain": "mint.local",
+                "path": "DC=mint,DC=local",
+                "local_groups": {
+                    "sudoers": [],
+                    "ssh": [
+                        "IT"
+                    ]
+                },
+                "security": [],
+                "security_vars": {},
+                "scripts": [],
+                "vulns": []
+            }
+        },
+        "domains": {
+            "mint.local": {
+                "dc": "dc01",
+                "domain_password": "r0b1YS-sDenAm_u8eROl",
+                "netbios_name": "MINT",
+                "trust": "",
+                "ca_server": "controlroom",
+                "ca_web_enrollment": true,
+                "laps_path": "OU=Servers,DC=mint,DC=local",
+                "laps_readers": [
+                    "Security"
+                ],
+                "organisation_units": {
+                    "Management": {
+                        "path": "DC=mint,DC=local"
+                    },
+                    "Staff": {
+                        "path": "DC=mint,DC=local"
+                    },
+                    "Visitors": {
+                        "path": "DC=mint,DC=local"
+                    },
+                    "IT": {
+                        "path": "DC=mint,DC=local"
+                    },
+                    "Security": {
+                        "path": "DC=mint,DC=local"
+                    }
+                },
+                "groups": {
+                    "universal": {},
+                    "global": {
+                        "Management": {
+                            "managed_by": "arturo.roman",
+                            "path": "OU=Management,DC=mint,DC=local"
+                        },
+                        "Staff": {
+                            "managed_by": "arturo.roman",
+                            "path": "OU=Staff,DC=mint,DC=local"
+                        },
+                        "HR": {
+                            "managed_by": "arturo.roman",
+                            "path": "OU=Staff,DC=mint,DC=local"
+                        },
+                        "PrintingStaff": {
+                            "managed_by": "arturo.roman",
+                            "path": "OU=Staff,DC=mint,DC=local"
+                        },
+                        "SchoolTrip": {
+                            "managed_by": "monica.gaztambide",
+                            "path": "OU=Visitors,DC=mint,DC=local"
+                        },
+                        "IT": {
+                            "managed_by": "it.admin",
+                            "path": "OU=IT,DC=mint,DC=local"
+                        },
+                        "Security": {
+                            "managed_by": "security.chief",
+                            "path": "OU=Security,DC=mint,DC=local"
+                        }
+                    },
+                    "domainlocal": {}
+                },
+                "multi_domain_groups_member": {},
+                "acls": {
+                    "AddSelf_monica_Security": {
+                        "for": "monica.gaztambide",
+                        "to": "Security",
+                        "right": "Ext-Self-Self-Membership",
+                        "inheritance": "None"
+                    },
+                    "GenericAll_Security_svc_printing": {
+                        "for": "Security",
+                        "to": "svc_printing",
+                        "right": "GenericAll",
+                        "inheritance": "None"
+                    },
+                    "GenericWrite_it_support_controlroom": {
+                        "for": "it.support",
+                        "to": "controlroom$",
+                        "right": "GenericWrite",
+                        "inheritance": "None"
+                    },
+                    "GenericAll_PrintingStaff_RedJumpsuit": {
+                        "for": "PrintingStaff",
+                        "to": "CN=RedJumpsuit,CN=Certificate Templates,CN=Public Key Services,CN=Services,CN=Configuration,DC=mint,DC=local",
+                        "right": "GenericAll",
+                        "inheritance": "None"
+                    }
+                },
+                "users": {
+                    "arturo.roman": {
+                        "firstname": "Arturo",
+                        "surname": "Roman",
+                        "password": "VOyeWN-MBq7pt_rVZG3I",
+                        "city": "Madrid",
+                        "description": "Director of The Mint",
+                        "groups": [
+                            "Management"
+                        ],
+                        "path": "OU=Management,DC=mint,DC=local"
+                    },
+                    "monica.gaztambide": {
+                        "firstname": "Monica",
+                        "surname": "Gaztambide",
+                        "password": "VOyeWN-MBq7pt_rVZG3I",
+                        "city": "Madrid",
+                        "description": "Executive assistant to the Director",
+                        "groups": [
+                            "Management"
+                        ],
+                        "path": "OU=Management,DC=mint,DC=local"
+                    },
+                    "alison.parker": {
+                        "firstname": "Alison",
+                        "surname": "Parker",
+                        "password": "bellaciao",
+                        "city": "Madrid",
+                        "description": "Temporary visitor account (school trip)",
+                        "groups": [
+                            "SchoolTrip"
+                        ],
+                        "path": "OU=Visitors,DC=mint,DC=local"
+                    },
+                    "ariadna.cascales": {
+                        "firstname": "Ariadna",
+                        "surname": "Cascales",
+                        "password": "hostage",
+                        "city": "Madrid",
+                        "description": "Printing works staff",
+                        "groups": [
+                            "Staff"
+                        ],
+                        "path": "OU=Staff,DC=mint,DC=local"
+                    },
+                    "hr.clerk": {
+                        "firstname": "HR",
+                        "surname": "Clerk",
+                        "password": "Mint-Welcome-2019!",
+                        "city": "Madrid",
+                        "description": "HR clerk. Temporary password Mint-Welcome-2019! (change at first logon)",
+                        "groups": [
+                            "HR",
+                            "Staff"
+                        ],
+                        "path": "OU=Staff,DC=mint,DC=local"
+                    },
+                    "it.support": {
+                        "firstname": "IT",
+                        "surname": "Support",
+                        "password": "4i8ALb-jW4Gb7_ddTmCK",
+                        "city": "Madrid",
+                        "description": "IT support technician",
+                        "groups": [
+                            "IT"
+                        ],
+                        "path": "OU=IT,DC=mint,DC=local"
+                    },
+                    "security.chief": {
+                        "firstname": "Security",
+                        "surname": "Chief",
+                        "password": "dFAVl0-avUgyR_d18Vv8",
+                        "city": "Madrid",
+                        "description": "Head of Security of The Mint",
+                        "groups": [
+                            "Security"
+                        ],
+                        "path": "OU=Security,DC=mint,DC=local"
+                    },
+                    "it.admin": {
+                        "firstname": "IT",
+                        "surname": "Admin",
+                        "password": "396WDE-q4JNDj_lvnEtd",
+                        "city": "Madrid",
+                        "description": "Domain administrator",
+                        "groups": [
+                            "IT",
+                            "Domain Admins"
+                        ],
+                        "path": "OU=IT,DC=mint,DC=local"
+                    },
+                    "svc_visits": {
+                        "firstname": "svc",
+                        "surname": "visits",
+                        "password": "WlesRg-TsYnVl_EDU2fd",
+                        "city": "-",
+                        "description": "School Trip Visits portal (LDAP bind)",
+                        "groups": [],
+                        "path": "CN=Users,DC=mint,DC=local"
+                    },
+                    "svc_printing": {
+                        "firstname": "svc",
+                        "surname": "printing",
+                        "password": "moneymaker",
+                        "city": "-",
+                        "description": "Printing service",
+                        "groups": [
+                            "PrintingStaff"
+                        ],
+                        "path": "CN=Users,DC=mint,DC=local",
+                        "spns": [
+                            "HTTP/printweb.mint.local"
+                        ]
+                    },
+                    "svc_payroll": {
+                        "firstname": "svc",
+                        "surname": "payroll",
+                        "password": "ZAFnsz-nhP1jA_fEdQ13",
+                        "city": "-",
+                        "description": "Payroll SQL service",
+                        "groups": [],
+                        "path": "CN=Users,DC=mint,DC=local",
+                        "spns": [
+                            "MSSQLSvc/controlroom.mint.local:1433",
+                            "MSSQLSvc/controlroom.mint.local"
+                        ]
+                    },
+                    "svc_git": {
+                        "firstname": "svc",
+                        "surname": "git",
+                        "password": "HXjGox-QGZm3Z_H5yvfN",
+                        "city": "-",
+                        "description": "Mint Git service",
+                        "groups": [],
+                        "path": "CN=Users,DC=mint,DC=local"
+                    }
+                }
+            }
+        }
+    }
+}

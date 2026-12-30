@@ -1,0 +1,63 @@
+---
+# HOAD web extension
+#  - School Trip Visits portal (Next.js) on lx01 (LOBBY), behind nginx
+#  - Mint Git (Gitea) on srv01 (CONTROLROOM), as a Windows service running as svc_git
+#  - DNS aliases on the DC of mint.local
+
+# read global configuration file and set up adapters
+- import_playbook: "../../../ansible/data.yml"
+  vars:
+    data_path: "../ad/{{domain_name}}/data/"
+  tags: 'data'
+
+# read local configuration file
+- name: "Read local config file"
+  hosts: domain:linux_domain:extensions
+  connection: local
+  vars_files:
+    - "../data/config.json"
+  tasks:
+    - name: merge lab variable with local config
+      set_fact:
+        lab: "{{ lab|combine(lab_extension, recursive=True) }}"
+
+- name: School Trip Visits portal on LOBBY
+  hosts: lx01
+  become: yes
+  roles:
+    - { role: 'schooltrip', tags: 'schooltrip' }
+  vars:
+    web: "{{ lab.hoad_web.schooltrip }}"
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    dc_key: "{{ lab.domains[domain].dc }}"
+    dc_fqdn: "{{ lab.hosts[dc_key].hostname }}.{{ domain }}"
+    svc_visits_password: "{{ lab.domains[domain].users['svc_visits'].password }}"
+
+- name: Mint Git on CONTROLROOM
+  hosts: srv01
+  roles:
+    - { role: 'mintgit', tags: 'mintgit' }
+  vars:
+    git: "{{ lab.hoad_web.mintgit }}"
+    domain: "{{ lab.hosts[dict_key].domain }}"
+    netbios: "{{ lab.domains[domain].netbios_name }}"
+    host_fqdn: "{{ lab.hosts[dict_key].hostname }}.{{ domain }}"
+    svc_git_password: "{{ lab.domains[domain].users[lab.hoad_web.mintgit.service_account].password }}"
+    it_support_password: "{{ lab.domains[domain].users['it.support'].password }}"
+
+- name: DNS aliases for the webs
+  hosts: dc01
+  tasks:
+    # GOAD role by path, relative to this playbook: when the lab runs it through
+    # ansible/hoad-web.yml the extension's ansible.cfg (roles_path) does not apply
+    - name: Add the web aliases to the mint.local zone
+      include_role:
+        name: "../../../ansible/roles/add_dns_record"
+      vars:
+        domain: "{{ lab.hosts['lx01'].domain }}"
+        record_name: "{{ item.alias }}"
+        record_type: "CNAME"
+        record_value: "{{ item.target }}"
+      loop:
+        - { alias: "{{ lab.hoad_web.schooltrip.dns_alias }}", target: "{{ lab.hosts['lx01'].hostname }}.{{ lab.hosts['lx01'].domain }}" }
+        - { alias: "{{ lab.hoad_web.mintgit.dns_alias }}", target: "{{ lab.hosts['srv01'].hostname }}.{{ lab.hosts['srv01'].domain }}" }

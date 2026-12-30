@@ -1,0 +1,30 @@
+{
+    "lab_extension" : {
+        "hoad_web" : {
+            "schooltrip" : {
+                "node_version" : "22.24.0",
+                "node_sha256" : "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+                "app_dir" : "/opt/schooltrip",
+                "port" : 3000,
+                "server_names" : ["visits.mint.local", "lobby.mint.local"],
+                "dns_alias" : "visits",
+                "debug_group" : "IT"
+            },
+            "mintgit" : {
+                "gitea_version" : "1.27.0",
+                "gitea_sha256" : "4fab5e94059d544bf2f1530b869cb7a7bec7ce69c5990bd38f64e25c8b6fd17f",
+                "git_installer" : "Git-2.56.1.2-64-bit.exe",
+                "git_url" : "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe",
+                "git_sha256" : "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f",
+                "install_dir" : "C:\\gitea",
+                "http_port" : 3000,
+                "service_account" : "svc_git",
+                "admin_user" : "mint.admin",
+                "admin_password" : "hLT6Jz-KzDD9F_GxogVN",
+                "admin_email" : "mint.admin@mint.local",
+                "organisation" : "printroom",
+                "dns_alias" : "git"
+            }
+        }
+    }
+}

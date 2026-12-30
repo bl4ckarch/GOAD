@@ -5,6 +5,7 @@
 - [Erik @badsectorlabs](https://x.com/badsectorlabs) for his advises and tests during the [Ludus](https://docs.ludus.cloud/) provider creation
 - [@ArnC_CarN](https://github.com/ArnCo) for his PR on the aws provider
 - [@Sant0rryu](https://x.com/Sant0rryu) for his help during ADCS vulnerabilities creation
+- [Javier Olmedo](https://github.com/JavierOlmedo) for the [HOAD](https://github.com/JavierOlmedo/HOAD) lab
 - All the Orange Cyberdefense Toulouse team for the beta tests on the NHA lab ;)
 - Julien Arrault (For the Azure recipes creation)
 - Thomas Rollain (For his tests & some vulns writing during v1 creation)
